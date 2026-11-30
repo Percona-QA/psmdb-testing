@@ -323,11 +323,18 @@ def compare_database_hashes(
                 if db_name in ["admin", "local", "config", "percona_clustersync_mongodb"]:
                     continue
                 db = client[db_name]
-                # Capped collections are checked record by record.
+                # dbHash reads capped collections in insertion order, which is
+                # not portable across clusters or MongoDB versions. Compare
+                # those record by record instead (SERVER-82180 / SERVER-86692).
                 try:
-                    non_capped = [coll["name"] for coll in db.list_collections() if not coll.get("options", {}).get("capped")]
+                    non_capped = [
+                        coll["name"] for coll in db.list_collections()
+                        if not coll.get("options", {}).get("capped")
+                    ]
                 except PyMongoError as e:
-                    failures.append((db_name, f"listCollections failed on {side}: {e}"))
+                    reason = f"listCollections failed on {side}: {e}"
+                    Cluster.log(f"Warning: database '{db_name}': {reason}")
+                    failures.append((db_name, reason))
                     continue
                 if not non_capped:
                     continue
@@ -335,7 +342,9 @@ def compare_database_hashes(
                     with timeout(_DBHASH_TIMEOUT_SECONDS):
                         result = db.command("dbHash", collections=non_capped)
                 except PyMongoError as e:
-                    failures.append((db_name, f"dbHash failed on {side}: {e}"))
+                    reason = f"dbHash failed on {side}: {e}"
+                    Cluster.log(f"Warning: database '{db_name}': {reason}")
+                    failures.append((db_name, reason))
                     continue
                 db_hashes[db_name] = result["md5"]
                 for coll, coll_hash in result["collections"].items():
@@ -347,23 +356,31 @@ def compare_database_hashes(
     failures = src_failures + dst_failures
     unverified_dbs = {db_name for db_name, _ in failures}
 
-    def compare_hashes(src: Mapping[str, str], dst: Mapping[str, str]) -> list[tuple[str, str]]:
+    def compare_hashes(
+        src: Mapping[str, str], dst: Mapping[str, str], kind: Literal["Database", "Collection"]
+    ) -> list[tuple[str, str]]:
         differences = []
         for name in sorted(src.keys() | dst.keys()):
             if name.split(".", 1)[0] in unverified_dbs:
                 continue
             if name not in src:
                 differences.append((name, "missing in src DB"))
+                Cluster.log(f"{kind} '{name}' exists in destination_DB but not in source_DB")
             elif name not in dst:
                 differences.append((name, "missing in dst DB"))
+                Cluster.log(f"{kind} '{name}' exists in source_DB but not in destination_DB")
             elif src[name] != dst[name]:
                 differences.append((name, "hash mismatch"))
+                Cluster.log(f"{kind} '{name}' hash mismatch: {src[name]} != {dst[name]}")
         return differences
 
+    Cluster.log("Comparing database hashes...")
+    database_differences = compare_hashes(db1_hashes, db2_hashes, "Database")
+    Cluster.log("Comparing collection hashes...")
     return (
         db1_collections.keys() | db2_collections.keys(),
-        failures + compare_hashes(db1_hashes, db2_hashes),
-        compare_hashes(db1_collections, db2_collections),
+        failures + database_differences,
+        compare_hashes(db1_collections, db2_collections, "Collection"),
     )
 
 def compare_entries_number(db1_container, db2_container):
