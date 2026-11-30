@@ -1,0 +1,71 @@
+---
+# Tools used by the SBOM tests: trivy (vulnerability scan) and cyclonedx-cli (schema validation).
+# Same setup as pbm/install/tasks/main.yml.
+- name: Install prerequisites for Trivy repository on Debian
+  apt:
+    name:
+      - curl
+      - gnupg
+      - ca-certificates
+    state: present
+    update_cache: yes
+  register: sbom_prereq_result
+  retries: 10
+  until: sbom_prereq_result is succeeded
+  delay: 5
+  when: ansible_os_family == "Debian"
+
+- name: Add Trivy apt repository key
+  shell: curl -fsSL --retry 5 --retry-delay 10 https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | tee /usr/share/keyrings/trivy.gpg > /dev/null
+  args:
+    creates: /usr/share/keyrings/trivy.gpg
+  when: ansible_os_family == "Debian"
+
+- name: Add Trivy apt repository
+  apt_repository:
+    repo: "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main"
+    state: present
+    filename: trivy
+  when: ansible_os_family == "Debian"
+
+- name: Install Trivy on Debian
+  apt:
+    name: trivy
+    state: present
+    update_cache: yes
+  register: trivy_deb_result
+  retries: 10
+  until: trivy_deb_result is succeeded
+  delay: 5
+  when: ansible_os_family == "Debian"
+
+- name: Add Trivy yum repository
+  yum_repository:
+    name: trivy
+    description: Trivy repository
+    baseurl: https://aquasecurity.github.io/trivy-repo/rpm/releases/$basearch/
+    gpgcheck: yes
+    gpgkey: https://aquasecurity.github.io/trivy-repo/rpm/public.key
+    enabled: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Install Trivy on RedHat
+  yum:
+    name: trivy
+    state: present
+    update_cache: yes
+  register: trivy_rpm_result
+  retries: 10
+  until: trivy_rpm_result is succeeded
+  delay: 5
+  when: ansible_os_family == "RedHat"
+
+- name: Install CycloneDX CLI
+  get_url:
+    url: "https://github.com/CycloneDX/cyclonedx-cli/releases/latest/download/cyclonedx-linux-{{ 'arm64' if ansible_architecture in ['aarch64', 'arm64'] else 'x64' }}"
+    dest: /usr/local/bin/cyclonedx
+    mode: '0755'
+  register: cyclonedx_result
+  retries: 5
+  until: cyclonedx_result is succeeded
+  delay: 5
