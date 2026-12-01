@@ -1,13 +1,14 @@
-import pytest
-import pymongo
-import time
-import threading
 import re
-import pymongo.errors
+import threading
+import time
 
+import pymongo
+import pymongo.errors
+import pytest
 from cluster import Cluster
 from data_generator import create_all_types_db, generate_dummy_data, stop_all_crud_operations
 from data_integrity_check import compare_data
+
 
 @pytest.mark.parametrize("cluster_configs", ["replicaset", "sharded"], indirect=True)
 @pytest.mark.timeout(300,func_only=True)
@@ -27,8 +28,6 @@ def test_csync_PML_T2(start_cluster, src_cluster, dst_cluster, csync):
         assert csync.wait_for_repl_stage(), "Failed to start replication stage"
         # Add data during replication phase
         repl_test_db, operation_threads_3 = create_all_types_db(src_cluster.connection, "repl_test_db", create_ts=True, start_crud=True, is_sharded=src_cluster.is_sharded)
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -120,8 +119,6 @@ def test_csync_PML_T3(start_cluster, src_cluster, dst_cluster, csync):
         repl_test_db.invalid_index_collection.create_index(
         [("first_name", pymongo.ASCENDING), ("last_name", pymongo.ASCENDING)],
         name="compound_test_sparse_index", sparse=True)
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -189,8 +186,6 @@ def test_csync_PML_T4(start_cluster, src_cluster, dst_cluster, csync):
             "Collection 'duplicate_index_collection' was not replicated to dst in time"
         dst["repl_test_db"].duplicate_index_collection.create_index([("age", pymongo.ASCENDING)], name="conflict_index")
         src["repl_test_db"].duplicate_index_collection.create_index([("name", pymongo.ASCENDING)], name="conflict_index")
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -296,8 +291,6 @@ def test_csync_PML_T5(start_cluster, src_cluster, dst_cluster, csync):
             "Collection 'invalid_text_collection2' was not replicated to dst in time"
         dst["repl_test_db"].invalid_text_collection2.insert_one({"a": {"b": []}, "words": "omnibus_new"})
         repl_test_db.invalid_text_collection2.create_index([("a.b", 1), ("words", "text")])
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -396,9 +389,6 @@ def test_csync_PML_T6(start_cluster, src_cluster, dst_cluster, csync):
         drop.start()
         create.join()
         drop.join()
-
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -449,9 +439,6 @@ def test_csync_PML_T7(start_cluster, src_cluster, dst_cluster, csync):
         res_doc = dst[db_name][coll_name1].insert_one({"x": 3})
         src[db_name][coll_name2].create_index([("x", pymongo.ASCENDING), ("name", pymongo.ASCENDING)], name="test_index", unique=True)
         assert True, "Index creation should succeed"
-
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -524,9 +511,6 @@ def test_csync_PML_T8(start_cluster, src_cluster, dst_cluster, csync):
         if src_cluster.is_sharded:
             src.admin.command("shardCollection", "test_db3.duplicate_collection", key={"_id": "hashed"})
         src["test_db3"].duplicate_collection.insert_one({"_id": "1", "field": "2"})
-
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -603,9 +587,8 @@ def test_csync_PML_T63(start_cluster, src_cluster, dst_cluster, csync):
     src["init_test_db"].invalid_text_collection1.insert_one({"a": {"b": []}, "words": "omnibus"})
     try:
         src["init_test_db"].invalid_text_collection1.create_index([("a.b", 1), ("words", "text")])
-    except Exception as e:
+    except pymongo.errors.OperationFailure as e:
         Cluster.log(f"Index build failed: {e}")
-        pass
     time.sleep(15)
     assert csync.start(), "Failed to start csync service"
     assert csync.wait_for_repl_stage(), "Failed to start replication stage"

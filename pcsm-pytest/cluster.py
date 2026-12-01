@@ -580,4 +580,4 @@ class Cluster:
 
     @staticmethod
     def log(*args, **kwargs):
-        print(f"[{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}]", *args, **kwargs)  # noqa: DTZ005 - intentional local time for human-readable test logs
+        print(f"[{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}]", *args, **kwargs)
