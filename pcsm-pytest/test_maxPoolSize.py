@@ -40,12 +40,12 @@ def make_csync(src_cluster, dst_cluster, src_options=None, dst_options=None, ext
 
 def cleanup_test_databases(connection):
     """Drop test databases between test runs"""
+    db_names = ["test_db", "init_test_db"]
     client = pymongo.MongoClient(connection)
-    for db_name in ["test_db", "init_test_db"]:
-        try:
-            client.drop_database(db_name)
-        except Exception:
-            pass
+    for db_name in db_names:
+        client.drop_database(db_name)
+    left = set(db_names) & set(client.list_database_names())
+    assert not left, f"Test databases still exist after cleanup: {left}"
 
 @pytest.fixture(scope="function", autouse=True)
 def cleanup_databases(src_cluster, dst_cluster):
@@ -92,6 +92,8 @@ def test_maxpoolsize_config_PML_T102(src_cluster, dst_cluster):
         finally:
             if csync is not None:
                 csync.destroy()
+            # PCSM fails a run whose target databases already hold data
+            cleanup_test_databases(dst_cluster.connection)
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -111,7 +113,6 @@ def test_other_pool_options_still_stripped_PML_T103(src_cluster, dst_cluster):
         ("waitQueueTimeoutMS", "waitQueueTimeoutMS=10000"),
     ]
     failures = []
-    create_test_collection(src_cluster.connection)
     csync = None
     for idx, (key, options) in enumerate(test_cases):
         try:
