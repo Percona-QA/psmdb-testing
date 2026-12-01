@@ -34,7 +34,8 @@ def test_csync_PML_T28(start_cluster, src_cluster, dst_cluster, csync):
         clone_test_db, operation_threads_2 = create_all_types_db(src_cluster.connection, "clone_test_db", start_crud=True, is_sharded=src_cluster.is_sharded)
         # restart during clone stage
         csync.restart(reset=True)
-        assert csync.start(), "Failed to start csync service"
+        # the new run starts over the partial copy of the reset one
+        assert csync.start(raw_args={"nsCollisionResolution": "dropColls"}), "Failed to start csync service"
         assert csync.wait_for_repl_stage(), "Failed to start replication stage"
         result = csync.wait_for_checkpoint()
         assert result is True, "Clustersync failed to save checkpoint"

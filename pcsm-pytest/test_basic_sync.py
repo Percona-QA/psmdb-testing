@@ -503,7 +503,8 @@ def test_csync_PML_T8(start_cluster, src_cluster, dst_cluster, csync):
             src.admin.command("shardCollection", "test_db1.duplicate_collection", key={"_id": "hashed"})
         src["test_db1"].duplicate_collection.insert_many([{"_id": i, "field": "2"} for i in range(30)])
 
-        assert csync.start(), "Failed to start csync service"
+        # dropColls overwrites the existing target collections instead of failing on them
+        assert csync.start(raw_args={"nsCollisionResolution": "dropColls"}), "Failed to start csync service"
 
         if src_cluster.is_sharded:
             src.admin.command({"enableSharding": "test_db2"})

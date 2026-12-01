@@ -157,9 +157,10 @@ def test_restart_keeps_target_write_concern_PML_T135(start_cluster, src_cluster,
     assert csync.wait_for_zero_lag(), "failed to catch up on replication"
     assert csync.finalize(), "failed to finalize"
 
-    # A fresh run from the finalized state must not inherit the previous run's value
+    # A fresh run from the finalized state must not inherit the previous run's value.
+    # It starts over the finalized run's target data.
     new_run_at = time.time()
-    assert csync.start(), "failed to start a new run"
+    assert csync.start(raw_args={"nsCollisionResolution": "dropColls"}), "failed to start a new run"
     assert csync.wait_for_repl_stage(), "new run failed to reach the replication stage"
     assert_wc_logged(csync, "majority", since=new_run_at)
     assert wait_for_checkpoint_wc(dst_cluster, "running") == "majority", (
@@ -365,6 +366,10 @@ def test_reset_recovers_failed_clone_PML_T140(start_cluster, src_cluster, dst_cl
         image=csync.csync_image, network="test", remove=True,
         command=f"pcsm reset --target {csync.dst}", stderr=True).decode()
     assert "OK: reset all" in output, f"pcsm reset failed: {output}"
+    # The new run fails on the failed clone's partial copy, so drop it while PCSM is stopped
+    dst = pymongo.MongoClient(dst_cluster.connection)
+    dst.drop_database("wc_db")
+    assert "wc_db" not in dst.list_database_names(), "wc_db still exists on the target"
     assert csync.start_container(), "csync didn't come back after the reset"
     assert csync.wait_for_role("ACTIVE"), "csync not ACTIVE after the reset"
     wait_for_state(csync, "idle")
