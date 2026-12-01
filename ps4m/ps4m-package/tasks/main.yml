@@ -7,6 +7,9 @@
 - name: Install percona release package
   include_tasks: ../../../tasks/install_percona_release.yml
 
+- name: Install tools for SBOM tests
+  include_tasks: ../../../tasks/install_sbom_tools.yml
+
 - name: Enable psmdb repo
   command: percona-release enable {{ psmdb_repo }} {{ repo }}
 
