@@ -1,12 +1,16 @@
 import contextlib
 import json
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
+from typing import Final, Literal
 
 import bson
 from cluster import Cluster
-from pymongo import MongoClient
+from pymongo import MongoClient, timeout
 from pymongo.errors import AutoReconnect, ExecutionTimeout, NetworkTimeout, PyMongoError, ServerSelectionTimeoutError
+
+_DBHASH_TIMEOUT_SECONDS: Final = 60
 
 # Fixed codec so doc equality compares raw BSON bytes (Python NaN != NaN)
 _BSON_COMPARE_CODEC = bson.CodecOptions(document_class=dict)
@@ -218,9 +222,8 @@ def recheck_hash_mismatches(db1_container, db2_container, mismatched_dbs, mismat
         (name, reason) for name, reason in mismatched_collections
         if reason != "hash mismatch" or name in confirmed]
 
-    # A database hash only differs because a collection in it does, so drop
-    # the database-level entry once its collections turn out to match. A
-    # database with nothing re-checked is kept: dbHash may have failed on it.
+    # Drop database hash mismatches only when their collections were rechecked
+    # and found to match.
     rechecked = {name.split(".", 1)[0] for name in suspect}
     remaining = {name.split(".", 1)[0] for name, _ in collections}
     dbs = [
@@ -304,75 +307,81 @@ def compare_capped_collections(db1, db2, databases=None):
 
     return len(mismatches) == 0, mismatches
 
-def compare_database_hashes(db1_container, db2_container):
-    def get_db_hashes_and_collections(uri):
+def compare_database_hashes(
+    db1_container: str, db2_container: str
+) -> tuple[set[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    """Compare hashes and report unreadable databases separately from mismatches."""
+    def get_db_hashes_and_collections(
+        uri: str, side: Literal["src", "dst"]
+    ) -> tuple[Mapping[str, str], Mapping[str, str], list[tuple[str, str]]]:
         with _mongo_client_with_retry(uri) as client:
-            db_hashes = {}
-            collection_hashes = {}
+            db_hashes: dict[str, str] = {}
+            collection_hashes: dict[str, str] = {}
+            failures: list[tuple[str, str]] = []
 
             for db_name in client.list_database_names():
                 if db_name in ["admin", "local", "config", "percona_clustersync_mongodb"]:
                     continue
                 db = client[db_name]
-                # Exclude capped collections - dbHash hashes them in natural
-                # (insertion) order which is not portable across independent
-                # clusters or MongoDB versions (SERVER-82180 / SERVER-86692).
-                # Capped collections are validated via record-by-record
-                # comparison in compare_capped_collections()
+                # dbHash reads capped collections in insertion order, which is
+                # not portable across clusters or MongoDB versions. Compare
+                # those record by record instead (SERVER-82180 / SERVER-86692).
                 try:
                     non_capped = [
                         coll["name"] for coll in db.list_collections()
                         if not coll.get("options", {}).get("capped")
                     ]
                 except PyMongoError as e:
-                    Cluster.log(f"Warning: could not list collections in {db_name}: {e}")
+                    reason = f"listCollections failed on {side}: {e}"
+                    Cluster.log(f"Warning: database '{db_name}': {reason}")
+                    failures.append((db_name, reason))
                     continue
                 if not non_capped:
                     continue
                 try:
-                    result = db.command("dbHash", collections=non_capped)
-                    db_hashes[db_name] = result.get("md5")
-                    for coll, coll_hash in result.get("collections", {}).items():
-                        collection_hashes[f"{db_name}.{coll}"] = coll_hash
+                    with timeout(_DBHASH_TIMEOUT_SECONDS):
+                        result = db.command("dbHash", collections=non_capped)
                 except PyMongoError as e:
-                    Cluster.log(f"Warning: could not run dbHash on {db_name}: {e!s}")
-                    db_hashes[db_name] = None
-            return db_hashes, collection_hashes
+                    reason = f"dbHash failed on {side}: {e}"
+                    Cluster.log(f"Warning: database '{db_name}': {reason}")
+                    failures.append((db_name, reason))
+                    continue
+                db_hashes[db_name] = result["md5"]
+                for coll, coll_hash in result["collections"].items():
+                    collection_hashes[f"{db_name}.{coll}"] = coll_hash
+            return db_hashes, collection_hashes, failures
 
-    db1_hashes, db1_collections = get_db_hashes_and_collections(db1_container)
-    db2_hashes, db2_collections = get_db_hashes_and_collections(db2_container)
+    db1_hashes, db1_collections, src_failures = get_db_hashes_and_collections(db1_container, "src")
+    db2_hashes, db2_collections, dst_failures = get_db_hashes_and_collections(db2_container, "dst")
+    failures = src_failures + dst_failures
+    unverified_dbs = {db_name for db_name, _ in failures}
+
+    def compare_hashes(
+        src: Mapping[str, str], dst: Mapping[str, str], kind: Literal["Database", "Collection"]
+    ) -> list[tuple[str, str]]:
+        differences = []
+        for name in sorted(src.keys() | dst.keys()):
+            if name.split(".", 1)[0] in unverified_dbs:
+                continue
+            if name not in src:
+                differences.append((name, "missing in src DB"))
+                Cluster.log(f"{kind} '{name}' exists in destination_DB but not in source_DB")
+            elif name not in dst:
+                differences.append((name, "missing in dst DB"))
+                Cluster.log(f"{kind} '{name}' exists in source_DB but not in destination_DB")
+            elif src[name] != dst[name]:
+                differences.append((name, "hash mismatch"))
+                Cluster.log(f"{kind} '{name}' hash mismatch: {src[name]} != {dst[name]}")
+        return differences
 
     Cluster.log("Comparing database hashes...")
-    mismatched_dbs = []
-    for db_name in db1_hashes:
-        if db_name not in db2_hashes:
-            mismatched_dbs.append((db_name, "missing in dst DB"))
-            Cluster.log(f"Database '{db_name}' exists in source_DB but not in destination_DB")
-        elif db1_hashes[db_name] != db2_hashes[db_name]:
-            mismatched_dbs.append((db_name, "hash mismatch"))
-            Cluster.log(f"Database '{db_name}' hash mismatch: {db1_hashes[db_name]} != {db2_hashes[db_name]}")
-
-    for db_name in db2_hashes:
-        if db_name not in db1_hashes:
-            mismatched_dbs.append((db_name, "missing in src DB"))
-            Cluster.log(f"Database '{db_name}' exists in destination_DB but not in source_DB")
-
+    database_differences = compare_hashes(db1_hashes, db2_hashes, "Database")
     Cluster.log("Comparing collection hashes...")
-    mismatched_collections = []
-    for coll_name in db1_collections:
-        if coll_name not in db2_collections:
-            mismatched_collections.append((coll_name, "missing in dst DB"))
-            Cluster.log(f"Collection '{coll_name}' exists in source_DB but not in destination_DB")
-        elif db1_collections[coll_name] != db2_collections[coll_name]:
-            mismatched_collections.append((coll_name, "hash mismatch"))
-            Cluster.log(f"Collection '{coll_name}' hash mismatch: {db1_collections[coll_name]} != {db2_collections[coll_name]}")
-
-    for coll_name in db2_collections:
-        if coll_name not in db1_collections:
-            mismatched_collections.append((coll_name, "missing in src DB"))
-            Cluster.log(f"Collection '{coll_name}' exists in destination_DB but not in source_DB")
-
-    return db1_collections.keys() | db2_collections.keys(), mismatched_dbs, mismatched_collections
+    return (
+        db1_collections.keys() | db2_collections.keys(),
+        failures + database_differences,
+        compare_hashes(db1_collections, db2_collections, "Collection"),
+    )
 
 def compare_entries_number(db1_container, db2_container):
     def get_collection_counts(uri):

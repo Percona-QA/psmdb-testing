@@ -1,7 +1,46 @@
-import pytest
-import pymongo
+from unittest.mock import MagicMock
 
-from data_integrity_check import compare_data
+import pymongo
+import pytest
+from data_integrity_check import compare_data, compare_database_hashes
+from pymongo.errors import NetworkTimeout
+
+
+@pytest.mark.parametrize("timed_out", [("src",), ("dst",), ("src", "dst")])
+@pytest.mark.parametrize("operation", ["dbHash", "listCollections"])
+def test_hash_read_timeout_reports_unverified_data(
+    monkeypatch: pytest.MonkeyPatch, timed_out: tuple[str, ...], operation: str
+) -> None:
+    clients = {}
+    for side in ("src", "dst"):
+        client = MagicMock()
+        client.list_database_names.return_value = ["ha_state_db", "other"]
+        database = MagicMock()
+        database.list_collections.return_value = [{"name": "collection_0"}]
+        database.command.return_value = {"md5": "match", "collections": {"collection_0": "match"}}
+        if side in timed_out:
+            failing_call = database.command if operation == "dbHash" else database.list_collections
+            failing_call.side_effect = NetworkTimeout("read timed out")
+        other = MagicMock()
+        other_hashes = {"collection_0": side}
+        if side == "src":
+            other_hashes["src_only"] = "present"
+        other.list_collections.return_value = [{"name": name} for name in other_hashes]
+        other.command.return_value = {"md5": side, "collections": other_hashes}
+        client.__getitem__.side_effect = {"ha_state_db": database, "other": other}.__getitem__
+        clients[f"mongodb://{side}"] = client
+    monkeypatch.setattr("data_integrity_check.MongoClient", lambda uri, **kwargs: clients[uri])
+
+    _, databases, collections = compare_database_hashes("mongodb://src", "mongodb://dst")
+
+    assert set(databases) == {
+        ("other", "hash mismatch"),
+        *(("ha_state_db", f"{operation} failed on {side}: read timed out") for side in timed_out),
+    }
+    assert set(collections) == {
+        ("other.collection_0", "hash mismatch"),
+        ("other.src_only", "missing in dst DB"),
+    }
 
 @pytest.mark.parametrize("cluster_configs", ["replicaset", "sharded"], indirect=True)
 @pytest.mark.timeout(300,func_only=True)
