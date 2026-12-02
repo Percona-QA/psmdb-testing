@@ -10,8 +10,8 @@
 - name: Install tools for SBOM tests
   include_tasks: ../../../tasks/install_sbom_tools.yml
 
-- name: Enable psmdb repo
-  command: percona-release enable {{ psmdb_repo }} {{ repo }}
+- name: Enable psmdb repo (always testing, REPO applies to ps4m only)
+  command: percona-release enable {{ psmdb_repo }} testing
 
 - name: Enable ps4m repo
   command: percona-release enable ps4m {{ repo }}
