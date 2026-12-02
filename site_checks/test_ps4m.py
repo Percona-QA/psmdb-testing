@@ -9,7 +9,7 @@ PS4M_VER = os.environ.get("PS4M_VERSION")
 # (e.g. percona-search-mongodb-1.70.3), while the package files carry the full
 # version-revision (e.g. percona-search-mongodb_1.70.3-1.bookworm_amd64.deb).
 MONGOT_VER = PS4M_VER.split("-")[0]
-SOFTWARE_FILES = ['bookworm','jammy','noble','binary','redhat/9','redhat/8','redhat/2023','source']
+SOFTWARE_FILES = ['bookworm','trixie','jammy','noble','resolute','binary','redhat/9','redhat/8','redhat/2023','source']
 
 PRODUCT_ID = 'percona-search-mongodb'
 DOWNLOADS_API_URL = "https://www.percona.com/wp-admin/admin-ajax.php"
