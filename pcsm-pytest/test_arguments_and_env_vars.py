@@ -54,6 +54,7 @@ def csync(src_cluster, dst_cluster, request, csync_env):
     log_marker = request.node.get_closest_marker("csync_log_level")
     log_level = log_marker.args[0] if log_marker and log_marker.args else "debug"
     cleanup_test_databases(src_cluster.connection)
+    cleanup_test_databases(dst_cluster.connection)
 
     # Create csync instance with env vars from csync_env fixture
     csync = Clustersync('csync',
@@ -68,12 +69,22 @@ def csync(src_cluster, dst_cluster, request, csync_env):
 
 def cleanup_test_databases(connection):
     """Drop test databases between test runs"""
+    db_names = ["test_db", "init_test_db"]
     client = pymongo.MongoClient(connection)
-    for db_name in ["test_db", "init_test_db"]:
-        try:
-            client.drop_database(db_name)
-        except pymongo.errors.PyMongoError:
-            pass
+    for db_name in db_names:
+        client.drop_database(db_name)
+    left = set(db_names) & set(client.list_database_names())
+    assert not left, f"Test databases still exist after cleanup: {left}"
+
+def recreate_csync(csync, dst_cluster, **create_kwargs):
+    """
+    Replace the PCSM container and give the next run an empty target.
+    PCSM fails a run whose target databases already hold data, so the target
+    copy of the previous run is dropped after its PCSM is gone.
+    """
+    csync.destroy()
+    cleanup_test_databases(dst_cluster.connection)
+    csync.create(**create_kwargs)
 
 def create_test_collection(connection):
     """Create a simple test collection with one document"""
@@ -195,7 +206,7 @@ def test_clone_collections_num_PML_T70(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -230,7 +241,7 @@ def test_clone_num_read_workers_PML_T71(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -264,7 +275,7 @@ def test_clone_num_insert_workers_PML_T72(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -296,7 +307,7 @@ def test_clone_segment_size_PML_T73(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -328,7 +339,7 @@ def test_clone_read_batch_size_PML_T74(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -362,7 +373,7 @@ def test_clone_skip_presplit_PML_T132(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases) + 1} cases:\n" + "\n".join(failures))
 
@@ -376,7 +387,7 @@ def test_pcsm_clone_skip_presplit_env_var_PML_T133(csync, src_cluster, dst_clust
     assert csync.start()
     assert csync.wait_for_repl_stage(), "Failed to start replication stage"
     expected_log = "'clone-skip-presplit' cannot parse value as 'bool'"
-    csync.create(extra_args="--reset-state", env_vars={"PCSM_CLONE_SKIP_PRESPLIT": "abc"})
+    recreate_csync(csync, dst_cluster, extra_args="--reset-state", env_vars={"PCSM_CLONE_SKIP_PRESPLIT": "abc"})
     assert csync.wait_for_log(expected_log, timeout=30), \
         f"Expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"
 
@@ -408,7 +419,7 @@ def test_use_collection_bulk_write_PML_T77(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -457,7 +468,7 @@ def test_pcsm_log_level_env_var_PML_T75(csync, src_cluster, dst_cluster, csync_e
             for unexpected_log_type in ["DBG", "INF", "WRN"]:
                 assert unexpected_log_type not in logs, f"Unexpected '{unexpected_log_type}' found in logs"
     finally:
-        csync.create(extra_args="--reset-state")
+        recreate_csync(csync, dst_cluster, extra_args="--reset-state")
 
 @pytest.mark.csync_env({"PCSM_LOG_JSON": "True"})
 @pytest.mark.timeout(300, func_only=True)
@@ -572,7 +583,7 @@ def test_repl_num_workers_PML_T83(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -616,7 +627,7 @@ def test_repl_change_stream_batch_size_PML_T85(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -646,7 +657,7 @@ def test_repl_event_queue_size_PML_T86(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -676,7 +687,7 @@ def test_repl_worker_queue_size_PML_T87(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -706,7 +717,7 @@ def test_repl_bulk_ops_size_PML_T88(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -737,7 +748,7 @@ def test_repl_worker_flush_interval_PML_T89(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -767,7 +778,7 @@ def test_repl_worker_bulk_queue_size_PML_T90(csync, src_cluster, dst_cluster):
         except AssertionError as e:
             failures.append(f"Case {idx+1} {raw_args}: {e!s}")
         finally:
-            csync.create(extra_args="--reset-state")
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state")
     if failures:
         pytest.fail(f"Failed {len(failures)}/{len(test_cases)} cases:\n" + "\n".join(failures))
 
@@ -791,7 +802,7 @@ def test_client_compressors_PML_T91(csync, src_cluster, dst_cluster):
     create_test_collection(src_cluster.connection)
     for idx, (extra_args, expected_logs) in enumerate(test_cases):
         try:
-            csync.create(extra_args="--reset-state " + extra_args)
+            recreate_csync(csync, dst_cluster, extra_args="--reset-state " + extra_args)
             result = csync.start()
             assert result is True, "Failed to start csync"
             assert csync.wait_for_repl_stage(), "Failed to start replication stage"
@@ -861,7 +872,7 @@ def test_mongodb_operation_timeout_PML_T119(csync, src_cluster, dst_cluster):
     # restarts PCSM, so it runs after the cases that exec into a live container
     for value, expected_log in invalid_values:
         try:
-            csync.create(extra_args=f"--reset-state {TIMEOUT_FLAG}={value}")
+            recreate_csync(csync, dst_cluster, extra_args=f"--reset-state {TIMEOUT_FLAG}={value}")
             assert csync.wait_for_log(expected_log, timeout=30), \
                 f"Expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"
         except AssertionError as e:
@@ -870,7 +881,7 @@ def test_mongodb_operation_timeout_PML_T119(csync, src_cluster, dst_cluster):
         pytest.fail(f"Failed {len(failures)} cases:\n" + "\n".join(failures))
     # a non-default timeout is accepted and replication starts
     create_test_collection(src_cluster.connection)
-    csync.create(extra_args=f"--reset-state {TIMEOUT_FLAG}=70s")
+    recreate_csync(csync, dst_cluster, extra_args=f"--reset-state {TIMEOUT_FLAG}=70s")
     assert csync.start()
     assert csync.wait_for_repl_stage(), "Failed to start replication stage"
 
@@ -902,7 +913,7 @@ def test_ha_lease_ttl_PML_T142(csync, src_cluster, dst_cluster):
         failures.append(f"'pcsm status' must reject --ha-lease-ttl, got: {output}")
     for value, expected_log in invalid_values:
         try:
-            csync.create(extra_args=f"--reset-state --ha-lease-ttl={value}")
+            recreate_csync(csync, dst_cluster, extra_args=f"--reset-state --ha-lease-ttl={value}")
             assert csync.wait_for_log(expected_log, timeout=30), \
                 f"Expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"
             assert "Starting HTTP server" not in csync.logs(tail=None), \
@@ -912,7 +923,7 @@ def test_ha_lease_ttl_PML_T142(csync, src_cluster, dst_cluster):
     for extra_args, ttl in valid_values:
         expected_log = f"HALeaseTTL: {ttl}"
         try:
-            csync.create(extra_args=f"--reset-state {extra_args}")
+            recreate_csync(csync, dst_cluster, extra_args=f"--reset-state {extra_args}")
             assert csync.wait_for_log(expected_log, timeout=30), \
                 f"Expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"
         except AssertionError as e:
@@ -920,7 +931,7 @@ def test_ha_lease_ttl_PML_T142(csync, src_cluster, dst_cluster):
     if failures:
         pytest.fail(f"Failed {len(failures)} cases:\n" + "\n".join(failures))
     create_test_collection(src_cluster.connection)
-    csync.create(extra_args="--reset-state --ha-lease-ttl=30s")
+    recreate_csync(csync, dst_cluster, extra_args="--reset-state --ha-lease-ttl=30s")
     assert csync.start()
     assert csync.wait_for_repl_stage(), "Failed to start replication stage"
     assert csync.wait_for_zero_lag(), "Failed to catch up on replication"
@@ -940,14 +951,14 @@ def test_pcsm_ha_lease_ttl_env_var_PML_T143(csync, src_cluster, dst_cluster, csy
     assert csync.start()
     assert csync.wait_for_repl_stage(), "Failed to start replication stage"
     expected_log = "HALeaseTTL: 20s"
-    csync.create(extra_args="--reset-state --ha-lease-ttl=20s", env_vars={"PCSM_HA_LEASE_TTL": "60s"})
+    recreate_csync(csync, dst_cluster, extra_args="--reset-state --ha-lease-ttl=20s", env_vars={"PCSM_HA_LEASE_TTL": "60s"})
     assert csync.wait_for_log(expected_log, timeout=30), \
         f"Expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"
     for value, expected_log in [
         ("5s", "--ha-lease-ttl must be at least 10s, got 5s"),
         ("abc", "'ha-lease-ttl' time: invalid duration"),
     ]:
-        csync.create(extra_args="--reset-state", env_vars={"PCSM_HA_LEASE_TTL": value})
+        recreate_csync(csync, dst_cluster, extra_args="--reset-state", env_vars={"PCSM_HA_LEASE_TTL": value})
         assert csync.wait_for_log(expected_log, timeout=30), \
             f"PCSM_HA_LEASE_TTL={value}: expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"
 
@@ -972,6 +983,6 @@ def test_pcsm_mongodb_operation_timeout_env_var_PML_T120(csync, src_cluster, dst
     assert csync.wait_for_repl_stage(), "Failed to start replication stage"
     # the variable configures the timeout, an invalid duration aborts PCSM
     expected_log = "'mongodb-operation-timeout' time: invalid duration"
-    csync.create(extra_args="--reset-state", env_vars={env_var: "abc"})
+    recreate_csync(csync, dst_cluster, extra_args="--reset-state", env_vars={env_var: "abc"})
     assert csync.wait_for_log(expected_log, timeout=30), \
         f"Expected '{expected_log}' does not appear in logs: {csync.logs(tail=None)}"

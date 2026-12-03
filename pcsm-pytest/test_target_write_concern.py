@@ -122,6 +122,26 @@ def extend_t139_election_timeouts(
         assert time.monotonic() < deadline, "target secondaries did not install the test replica set config"
         time.sleep(0.2)
 
+def hold_clone_drop(cleanup: ExitStack, client: pymongo.MongoClient, hold_ms: int) -> None:
+    # PCSM saves its start and its started clone before this drop, its first clone DDL.
+    cleanup.callback(client.admin.command, "configureFailPoint", "failCommand", mode="off")
+    client.admin.command({
+        "configureFailPoint": "failCommand",
+        "mode": {"times": 1},
+        "data": {"failCommands": ["drop"], "namespace": "wc_db.clone_coll",
+                 "blockConnection": True, "blockTimeMS": hold_ms},
+    })
+
+def wait_for_held_clone_drop(client: pymongo.MongoClient, timeout=60) -> float:
+    """Return the monotonic time at which the held clone drop was first seen"""
+    deadline = time.monotonic() + timeout
+    while not client.admin.command({
+        "currentOp": 1, "active": True, "command.$db": "wc_db", "command.drop": "clone_coll",
+    })["inprog"]:
+        assert time.monotonic() < deadline, "clone never sent its first target DDL"
+        time.sleep(0.1)
+    return time.monotonic()
+
 def has_pending_clone_ddl(client: pymongo.MongoClient) -> bool:
     # Clone can wait on the majority drop before it reaches the majority create.
     return bool(client.admin.command({
@@ -157,9 +177,10 @@ def test_restart_keeps_target_write_concern_PML_T135(start_cluster, src_cluster,
     assert csync.wait_for_zero_lag(), "failed to catch up on replication"
     assert csync.finalize(), "failed to finalize"
 
-    # A fresh run from the finalized state must not inherit the previous run's value
+    # A fresh run from the finalized state must not inherit the previous run's value.
+    # It starts over the finalized run's target data.
     new_run_at = time.time()
-    assert csync.start(), "failed to start a new run"
+    assert csync.start(raw_args={"nsCollisionResolution": "dropColls"}), "failed to start a new run"
     assert csync.wait_for_repl_stage(), "new run failed to reach the replication stage"
     assert_wc_logged(csync, "majority", since=new_run_at)
     assert wait_for_checkpoint_wc(dst_cluster, "running") == "majority", (
@@ -275,6 +296,7 @@ def test_majority_unreachable_during_clone_PML_T139(start_cluster, src_cluster, 
     can finish once the secondaries resume.
     """
     outage_secs = 20
+    drop_hold_secs = 15
     seed_source(src_cluster)
 
     assert csync.wait_for_role("ACTIVE"), "csync server didn't come up"
@@ -293,25 +315,23 @@ def test_majority_unreachable_during_clone_PML_T139(start_cluster, src_cluster, 
             assert secondary.admin.command("hello")["secondary"], "target node is not a secondary"
         extend_t139_election_timeouts(primary, secondaries)
 
-        with ExitStack() as source:
-            source_primary = source.enter_context(node_client(src_cluster, src_cluster.primary_hosts[0]))
-            assert source_primary.admin.command("hello")["isWritablePrimary"], "unexpected source primary"
-            source_gate = "hangInAppendOplogNote"
-            source_count = arm_failpoint(source, source_primary, source_gate)
-            assert csync.start(raw_args={"targetWriteConcern": write_concern}), (
-                f"failed to start with w:{write_concern}: {csync.cmd_stdout} {csync.cmd_stderr}")
-            assert_wc_logged(csync, write_concern)
-            wait_for_failpoint(source_primary, source_gate, source_count)
+        hold_clone_drop(target, primary, drop_hold_secs * 1000)
+        assert csync.start(raw_args={"targetWriteConcern": write_concern}), (
+            f"failed to start with w:{write_concern}: {csync.cmd_stdout} {csync.cmd_stderr}")
+        assert_wc_logged(csync, write_concern)
+        held_at = wait_for_held_clone_drop(primary)
 
-            # The start checkpoint has committed. Hold clone at its source
-            # anchor only until both target secondaries stop fetching the oplog.
-            target_gate = "stopReplProducer"
-            counts = [arm_failpoint(target, secondary, target_gate) for secondary in secondaries]
-            for secondary, count in zip(secondaries, counts, strict=True):
-                wait_for_failpoint(secondary, target_gate, count)
+        # PCSM has saved its start and its started clone. Stop both target
+        # secondaries from fetching the oplog while the clone drop is held.
+        target_gate = "stopReplProducer"
+        counts = [arm_failpoint(target, secondary, target_gate) for secondary in secondaries]
+        for secondary, count in zip(secondaries, counts, strict=True):
+            wait_for_failpoint(secondary, target_gate, count)
+        assert time.monotonic() < held_at + drop_hold_secs, "majority was cut after the clone drop was released"
 
-        # The source gate is off. Verify that a real clone DDL is still
-        # pending on the target before timing the outage observation.
+        # Once the hold is over, an active clone drop can only be waiting for majority.
+        while time.monotonic() < held_at + drop_hold_secs + 1:
+            time.sleep(0.2)
         deadline = time.monotonic() + 10
         while not has_pending_clone_ddl(primary):
             assert time.monotonic() < deadline, "no pending majority clone DDL on target"
@@ -365,6 +385,10 @@ def test_reset_recovers_failed_clone_PML_T140(start_cluster, src_cluster, dst_cl
         image=csync.csync_image, network="test", remove=True,
         command=f"pcsm reset --target {csync.dst}", stderr=True).decode()
     assert "OK: reset all" in output, f"pcsm reset failed: {output}"
+    # The new run fails on the failed clone's partial copy, so drop it while PCSM is stopped
+    dst = pymongo.MongoClient(dst_cluster.connection)
+    dst.drop_database("wc_db")
+    assert "wc_db" not in dst.list_database_names(), "wc_db still exists on the target"
     assert csync.start_container(), "csync didn't come back after the reset"
     assert csync.wait_for_role("ACTIVE"), "csync not ACTIVE after the reset"
     wait_for_state(csync, "idle")

@@ -56,7 +56,8 @@ def sample_rs_csync_PML_T1000(cluster_manager, csync):
     csync_env = {}
     csync.create(extra_args="--reset-state", env_vars=csync_env)
     srcRS, dstRS = cluster_manager
-    assert csync.start() is True, "Failed to start csync"
+    # the target keeps the previous sample run's data
+    assert csync.start(raw_args={"nsCollisionResolution": "dropColls"}) is True, "Failed to start csync"
     assert csync.wait_for_repl_stage(timeout=800) is True, "Failed to finish initial sync"
     assert csync.wait_for_zero_lag(timeout=800) is True, "Failed to catch up on replication"
     assert csync.finalize() is True, "Failed to finalize csync"
