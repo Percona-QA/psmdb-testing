@@ -163,8 +163,9 @@ def test_general_PBM_T300(start_cluster, cluster, provider, encryption_type, bac
     Cluster.log("Finished successfully")
 
 @pytest.mark.jenkins
+@pytest.mark.parametrize("backup_type", ["logical", "physical"])
 @pytest.mark.timeout(600, func_only=True)
-def test_oci_endpoint_PBM_T386(start_cluster, cluster):
+def test_oci_endpoint_PBM_T386(start_cluster, cluster, backup_type):
     """
     Verifies the OCI endpointUrl value correctly points to OCI
     and successfully stores a backup and can restore from that point
@@ -174,7 +175,7 @@ def test_oci_endpoint_PBM_T386(start_cluster, cluster):
     major_ver = "".join(client.server_info()["version"].split(".")[:2])
     region = json.loads(cluster.exec_pbm_cli("config --out json").stdout)["storage"]["oci"]["region"]
     endpoint = f"https://objectstorage.{region}.oraclecloud.com"
-    result = cluster.exec_pbm_cli(f"config --set storage.oci.prefix=endpoint/{major_ver} "
+    result = cluster.exec_pbm_cli(f"config --set storage.oci.prefix=endpoint/{major_ver}-{backup_type} "
                                   f"--set storage.oci.endpointUrl={endpoint}/ --out json -w")
     assert result.rc == 0, result.stderr
     cluster.check_pbm_status()
@@ -182,9 +183,12 @@ def test_oci_endpoint_PBM_T386(start_cluster, cluster):
     assert oci.get("endpointUrl") == endpoint, oci
     docs = [{"_id": i, "data": f"value-{i}"} for i in range(1000)]
     client["test"]["test_coll"].insert_many(docs)
-    backup = cluster.make_backup("logical")
+    backup = cluster.make_backup(backup_type)
     client.drop_database("test")
-    cluster.make_restore(backup, check_pbm_status=True)
+    if backup_type == "logical":
+        cluster.make_restore(backup, check_pbm_status=True)
+    else:
+        cluster.make_restore(backup, restart_cluster=True, check_pbm_status=True)
     assert client["test"]["test_coll"].count_documents({}) == len(docs)
     Cluster.log("Finished successfully")
 
