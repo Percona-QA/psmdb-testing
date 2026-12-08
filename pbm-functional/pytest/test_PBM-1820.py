@@ -1,10 +1,12 @@
 import json
 from datetime import datetime
 
-import docker
 import pymongo
 import pytest
 from cluster import Cluster
+
+import docker
+
 
 @pytest.fixture(scope="package")
 def config():
