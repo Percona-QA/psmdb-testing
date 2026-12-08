@@ -80,7 +80,6 @@ def test_physical_restore_succeeds_when_mongod_shutdown_within_timeout(start_clu
     backup = cluster.make_backup("physical")
     client.drop_database("test")
 
-    # "unset" and "0" should both mean PBM uses its default wait (30 minutes)
     if setting == "0":
         result = cluster.exec_pbm_cli("config --set restore.timeouts.mongodShutdown=0 --out json")
         assert result.rc == 0, result.stdout + result.stderr
@@ -138,7 +137,6 @@ def test_mongod_shutdown_config_validation(start_cluster, cluster):
             problems.append(f"[{how}] {value!r} saved value is {saved!r}, expected {expected_saved!r}")
 
     set_cases = [
-        # (key, value, accepted, saved afterwards)
         ("restore.timeouts.mongodShutdown", "1", True, 1),
         ("restore.timeouts.mongodShutdown", "1800", True, 1800),
         ("restore.timeouts.mongodShutdown", "4294967295", True, 4294967295),
