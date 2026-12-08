@@ -31,6 +31,44 @@ def start_cluster(cluster, request):
         cluster.destroy(cleanup_backups=True)
 
 
+TEMP_MONGOD_STEPS = {
+    "recover": ("recoverFromOplogAsStandalone", "recover oplog as standalone"),
+    "reset": ("skipShardingConfigurationChecks", "clean-up, rs_reset"),
+}
+
+
+def _fake_slow_shutdown_at_step(option, seconds, finish):
+    """ Waits for the temporary mongod started with `option`, waits for it to stop, then
+        keeps mongod.lock non-empty for `seconds`. option=None means the first shutdown,
+        of the real mongod. """
+    lock = "/var/lib/mongo/mongod.lock"
+    match = "-x mongod" if option is None else f"-f '{option[:-1]}[{option[-1]}]'"
+    script = (
+        f"until pgrep {match} >/dev/null; do sleep 0.05; done; "
+        f"while pgrep {match} >/dev/null; do sleep 0.05; done; "
+        "date -u +%Y-%m-%dT%H:%M:%S > /tmp/fake_start; "
+        f"end=$((SECONDS+{seconds})); "
+        f"while [ $SECONDS -lt $end ]; do printf 12345 1<> {lock}; sleep 0.05; done"
+    )
+    if finish:
+        script += f"; : > {lock}"
+    rs101 = docker.from_env().containers.get("rs101")
+    rs101.exec_run(["bash", "-c", script], detach=True)
+    return rs101
+
+
+def _fake_start_time(rs101):
+    out = rs101.exec_run(["cat", "/tmp/fake_start"]).output.decode().strip()
+    assert out, "fake slow shutdown never started: the restore step was not seen"
+    return datetime.strptime(out, "%Y-%m-%dT%H:%M:%S")
+
+
+def _agent_log_time(rs101, text):
+    line = next((ln for ln in rs101.logs().decode().splitlines() if text in ln), None)
+    assert line, f"{text!r} not found in the agent log"
+    return datetime.strptime(line[:19], "%Y-%m-%dT%H:%M:%S")
+
+
 @pytest.mark.parametrize(("wait_sec", "wait_text"), [(1, "1s"), (30, "30s"), (120, "2m0s")])
 @pytest.mark.timeout(600, func_only=True)
 def test_physical_restore_fails_on_mongod_shutdown_timeout(start_cluster, cluster, wait_sec, wait_text):
@@ -45,29 +83,18 @@ def test_physical_restore_fails_on_mongod_shutdown_timeout(start_cluster, cluste
     assert result.rc == 0, result.stdout + result.stderr
     Cluster.log("Saved restore config: " + cluster.exec_pbm_cli("config --out json").stdout)
 
-    fake_slow_shutdown = (
-        "while pgrep -x mongod >/dev/null; do sleep 0.05; done; "
-        "end=$((SECONDS+180)); "
-        "while [ $SECONDS -lt $end ]; do printf 12345 1<> /var/lib/mongo/mongod.lock; sleep 0.05; done")
-    docker.from_env().containers.get("rs101").exec_run(
-        ["bash", "-c", fake_slow_shutdown], detach=True)
-
+    rs101 = _fake_slow_shutdown_at_step(None, 180, finish=False)
     result = cluster.make_restore(backup, expect_failure=True, timeout=400)
     output = result.stdout + result.stderr
-
-    agent_logs = docker.from_env().containers.get("rs101").logs().decode()
+    agent_logs = rs101.logs().decode()
     Cluster.log(f"Restore rc={result.rc}\n{output}")
     expected = f"timeout ({wait_text}) during waiting for lock file"
     assert result.rc != 0, output
     assert expected in output, output + "\n" + agent_logs
 
-    def log_time(text):
-        line = next(ln for ln in agent_logs.splitlines() if text in ln)
-        return datetime.strptime(line[:19], "%Y-%m-%dT%H:%M:%S")
-    waited = (log_time(expected) - log_time("waiting for the node to shutdown")).total_seconds()
+    waited = (_agent_log_time(rs101, expected) - _fake_start_time(rs101)).total_seconds()
     Cluster.log(f"PBM waited {waited:.0f}s for mongod shutdown (setting: {wait_sec}s)")
     assert wait_sec - 2 <= waited <= wait_sec + 5, f"waited {waited}s, expected about {wait_sec}s"
-    Cluster.log("Finished successfully")
 
 
 @pytest.mark.parametrize("setting", ["unset", "0"])
@@ -87,27 +114,46 @@ def test_physical_restore_succeeds_when_mongod_shutdown_within_timeout(start_clu
         assert result.rc == 0, result.stdout + result.stderr
     assert _saved_mongod_shutdown(cluster) is None, "mongodShutdown should not be stored"
 
-    fake_slow_shutdown = (
-        "while pgrep -x mongod >/dev/null; do sleep 0.05; done; "
-        "end=$((SECONDS+10)); "
-        "while [ $SECONDS -lt $end ]; do printf 12345 1<> /var/lib/mongo/mongod.lock; sleep 0.05; done; "
-        ": > /var/lib/mongo/mongod.lock")
-    rs101 = docker.from_env().containers.get("rs101")
-    rs101.exec_run(["bash", "-c", fake_slow_shutdown], detach=True)
-
+    rs101 = _fake_slow_shutdown_at_step(None, 10, finish=True)
     cluster.make_restore(backup, restart_cluster=True, check_pbm_status=True, timeout=400)
 
-    agent_lines = [ln for ln in rs101.logs().decode().splitlines() if "[restore/" in ln]
-    i = next(n for n, ln in enumerate(agent_lines) if "waiting for the node to shutdown" in ln)
-    waited = (datetime.strptime(agent_lines[i + 1][:19], "%Y-%m-%dT%H:%M:%S")
-              - datetime.strptime(agent_lines[i][:19], "%Y-%m-%dT%H:%M:%S")).total_seconds()
+    waited = (_agent_log_time(rs101, "copying backup data") - _fake_start_time(rs101)).total_seconds()
     Cluster.log(f"PBM waited {waited:.0f}s for the slow mongod shutdown (setting: {setting})")
     assert 8 <= waited <= 15, f"waited {waited}s, expected about 10s"
-    assert not any("timeout (" in ln for ln in agent_lines), "unexpected timeout in agent log"
+    assert "timeout (" not in rs101.logs().decode(), "unexpected timeout in agent log"
 
     client = pymongo.MongoClient(cluster.connection)
     assert client["test"]["test_coll"].count_documents({}) == len(docs)
-    Cluster.log("Finished successfully")
+
+@pytest.mark.parametrize("step", ["recover", "reset"])
+@pytest.mark.timeout(600, func_only=True)
+def test_physical_restore_fails_on_slow_shutdown_at_temp_mongod_step(start_cluster, cluster, step):
+    """
+    Verify mongodShutdown is used for the temporary mongod shutdowns after
+    "recovering oplog as standalone" and "clean-up and reset replicaset config" stages
+    """
+    option, step_error = TEMP_MONGOD_STEPS[step]
+    client = pymongo.MongoClient(cluster.connection)
+    client["test"]["test_coll"].insert_many([{"_id": i, "data": f"value-{i}"} for i in range(1000)])
+    backup = cluster.make_backup("physical")
+
+    result = cluster.exec_pbm_cli("config --set restore.timeouts.mongodShutdown=5 --out json")
+    assert result.rc == 0, result.stdout + result.stderr
+
+    rs101 = _fake_slow_shutdown_at_step(option, 60, finish=False)
+    result = cluster.make_restore(backup, expect_failure=True, timeout=400)
+    output = result.stdout + result.stderr
+    agent_logs = rs101.logs().decode()
+    Cluster.log(f"Restore rc={result.rc}\n{output}")
+
+    expected = "timeout (5s) during waiting for lock file"
+    assert result.rc != 0, output
+    assert expected in output, output + "\n" + agent_logs
+    assert step_error in output, output + "\n" + agent_logs
+
+    waited = (_agent_log_time(rs101, expected) - _fake_start_time(rs101)).total_seconds()
+    Cluster.log(f"PBM waited {waited:.0f}s at the {step} step (setting: 5s)")
+    assert 3 <= waited <= 10, f"waited {waited}s, expected about 5s"
 
 
 def _saved_mongod_shutdown(cluster):
