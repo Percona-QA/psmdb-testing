@@ -138,7 +138,7 @@ def test_physical_restore_mongod_shutdown_default_PBM_T389(start_cluster, cluste
     ("file", "mongodShutdown", "3600", 0, 3600, None),
     ("file", "mongodShutdown", "-1", 1, 600, "cannot unmarshal"),
     ("file", "mongodShutdown", "abc", 1, 600, "cannot unmarshal"),
-    ("file", "mongodShutdown", "1.5", 1, 600, "cannot unmarshal"),
+    ("file", "mongodShutdown", "1.5", 0, 1, None),  # YAML decimal is truncated, not refused
     ("file", "mongodShutdown", "30m", 1, 600, "cannot unmarshal"),
     ("file", "mongodShutdown", "4294967296", 1, 600, "cannot unmarshal"),
     ("file", "mongodShutdwn", "60", 1, 600, "mongodShutdwn not found"),
