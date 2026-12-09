@@ -502,8 +502,15 @@ class Cluster:
         Cluster.log("Adding system user on " + host)
         init_s_user = '\'db.getSiblingDB("admin").createUser({ user: "system", pwd: "system", roles: [ "__system" ] });\''
         primary.check_output("mongosh -u root -p root --quiet --eval " + init_s_user)
+        # PCSM sends a source dropDatabase to the target as a real dropDatabase,
+        # which none of the built-in roles below grant on all databases
+        Cluster.log("Adding dropDatabase role on " + host)
+        drop_db_role = ('\'db.getSiblingDB("admin").createRole({role:"pcsmDropDatabase",' +
+                        'privileges:[{resource:{db:"",collection:""},actions:["dropDatabase"]}],roles:[]});\'')
+        primary.check_output("mongosh -u root -p root --quiet --eval " + drop_db_role)
         Cluster.log("Adding csync user on " + host)
         csync_user = ('\'db.getSiblingDB("admin").createUser({user:"csync",pwd:"test1234","roles":[' +
+                         '{"db":"admin","role":"pcsmDropDatabase" },' +
                          '{"db":"admin","role":"backup" },' +
                          '{"db":"admin","role":"clusterMonitor" },' +
                          '{"db":"admin","role":"clusterManager" },' +
@@ -511,6 +518,7 @@ class Cluster:
                          '{"db":"admin","role":"readWriteAnyDatabase" }]});\'')
         x509_csync_user = (
             '\'db.getSiblingDB("$external").runCommand({createUser:"emailAddress=pcsm@percona.com,CN=pcsm,OU=client,O=Percona,L=SanFrancisco,ST=California,C=US","roles":['
+            + '{"db":"admin","role":"pcsmDropDatabase" },'
             + '{"db":"admin","role":"backup" },'
             + '{"db":"admin","role":"clusterMonitor" },'
             + '{"db":"admin","role":"clusterManager" },'
@@ -572,4 +580,4 @@ class Cluster:
 
     @staticmethod
     def log(*args, **kwargs):
-        print(f"[{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}]", *args, **kwargs)  # noqa: DTZ005 - intentional local time for human-readable test logs
+        print(f"[{datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}]", *args, **kwargs)

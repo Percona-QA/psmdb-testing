@@ -455,12 +455,16 @@ def test_ha_promotion_from_state_PML_T129(start_ha_cluster, src_cluster, dst_clu
         code, body = promoted.request("POST", "/resume", {"fromFailure": True})
         assert code != 200 or body.get("ok") is False, (
             f"an interrupted clone must not be resumable with --from-failure: {body}")
-        assert promoted.start(), "/start after an interrupted clone was rejected"
+        # the re-clone starts over the partial copy of the interrupted clone
+        assert promoted.start(raw_args={"nsCollisionResolution": "dropColls"}), (
+            "/start after an interrupted clone was rejected")
         assert promoted.wait_for_repl_stage(timeout=600), "the re-clone did not complete"
     elif state == "paused":
         assert promoted.resume(), "resume rejected after promotion from 'paused'"
     elif state in ("idle", "finalized"):
-        assert promoted.start(), f"/start rejected after promotion from '{state}'"
+        # a new run after 'finalized' starts over the finalized run's target data
+        raw_args = {"nsCollisionResolution": "dropColls"} if state == "finalized" else None
+        assert promoted.start(raw_args=raw_args), f"/start rejected after promotion from '{state}'"
         assert promoted.wait_for_repl_stage(timeout=600), f"did not reach repl after '{state}'"
     assert promoted.wait_for_zero_lag(), "promoted ACTIVE failed to catch up"
     assert promoted.finalize(), "failed to finalize on the promoted ACTIVE"
