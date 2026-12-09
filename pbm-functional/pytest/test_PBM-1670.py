@@ -17,10 +17,19 @@ CONFIGS = {
             {"_id": "rs2", "members": [{"host": "rs201"}]},
         ],
     },
+    # shards named differently from their replica sets: PBM must look up the shard name to find its databases
+    "sharded_custom_names": {
+        "mongos": "mongos",
+        "configserver": {"_id": "rscfg", "members": [{"host": "rscfg01"}]},
+        "shards": [
+            {"_id": "rs1", "name": "shardA", "members": [{"host": "rs101"}]},
+            {"_id": "rs2", "name": "shardB", "members": [{"host": "rs201"}]},
+        ],
+    },
 }
 
 
-@pytest.fixture(params=["rs", "sharded"])
+@pytest.fixture(params=["rs", "sharded", "sharded_custom_names"])
 def cluster(request):
     return Cluster(CONFIGS[request.param])
 
@@ -44,10 +53,12 @@ def _create_data(client, sharded, suffix):
     client["test"].create_collection(f"timeseries_{suffix}", timeseries={"timeField": "t"})
     client[f"view_db_{suffix}"].create_collection("view", viewOn="source", pipeline=[])
     if sharded:
+        # shard names by replica set, as shards can have custom names
+        shard = {s["host"].split("/")[0]: s["_id"] for s in client.admin.command("listShards")["shards"]}
         # a database whose home is the second shard, and a collection spread over both shards.
         # Sharded on "k", not "_id": a {_id: "hashed"} index can be lost on restore (PBM-1839)
-        client.admin.command({"enableSharding": f"rs2_db_{suffix}", "primaryShard": "rs2"})
-        client.admin.command({"enableSharding": f"sharded_db_{suffix}", "primaryShard": "rs1"})
+        client.admin.command({"enableSharding": f"rs2_db_{suffix}", "primaryShard": shard["rs2"]})
+        client.admin.command({"enableSharding": f"sharded_db_{suffix}", "primaryShard": shard["rs1"]})
         client.admin.command("shardCollection", f"sharded_db_{suffix}.coll", key={"k": "hashed"})
         counts.update({f"rs2_db_{suffix}.coll": 10, f"sharded_db_{suffix}.coll": 100})
     for ns, count in counts.items():
