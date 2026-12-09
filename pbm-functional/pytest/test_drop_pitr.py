@@ -1,11 +1,13 @@
-import pytest
-import pymongo
-import time
 import os
+import time
+from datetime import UTC, datetime
+
+import pymongo
+import pytest
+from cluster import Cluster
+
 import docker
 
-from datetime import datetime
-from cluster import Cluster
 
 @pytest.fixture(scope="package")
 def config():
@@ -35,7 +37,6 @@ def start_cluster(cluster,request):
             cluster.get_logs()
         cluster.destroy(cleanup_backups=True)
 
-@pytest.mark.skip(reason="Not yet supported")
 @pytest.mark.timeout(600,func_only=True)
 @pytest.mark.parametrize('restore_type',['full','selective'])
 @pytest.mark.parametrize('primary_shard',['unchanged','changed'])
@@ -72,11 +73,11 @@ def test_drop_pitr_PBM_T281(start_cluster,cluster,restore_type,primary_shard,old
     for i in range(100):
         client["testdb"]["test"].insert_one({"key": i + 100, "data": i + 100})
     time.sleep(4)
-    pitr = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-    pitr = " --time=" + pitr
+    pitr = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
     Cluster.log("Time for PITR is: " + pitr)
     time.sleep(4)
     cluster.disable_pitr(pitr)
+    pitr = " --time=" + pitr
     assert client["testdb"]["test"].count_documents({}) == 100
     for i in range(100):
         assert client["testdb"]["test"].find_one({"key": i + 100, "data": i + 100})
