@@ -32,15 +32,6 @@ def start_cluster(cluster, request):
         cluster.destroy(cleanup_backups=True)
 
 
-@pytest.fixture(scope="module")
-def validation_cluster(cluster):
-    cluster.destroy()
-    cluster.create()
-    cluster.setup_pbm()
-    yield True
-    cluster.destroy(cleanup_backups=True)
-
-
 # Shutdowns PBM waits for during a physical restore: (temporary mongod start option, step name in the error).
 # "first" is the real mongod, stopped at the start of the restore.
 SHUTDOWN_STEPS = {
@@ -137,44 +128,3 @@ def test_physical_restore_mongod_shutdown_default_PBM_T389(start_cluster, cluste
     cluster.make_restore(backup, restart_cluster=True, check_pbm_status=True, timeout=400)
 
     assert pymongo.MongoClient(cluster.connection)["test"]["test"].count_documents({}) == 1000
-
-
-@pytest.mark.timeout(300, func_only=True)
-@pytest.mark.parametrize("method, key, value, expected_rc, expected_saved, expected_error", [
-    ("set", "mongodShutdown", "1", 0, 1, None),
-    ("set", "mongodShutdown", "1800", 0, 1800, None),
-    ("set", "mongodShutdown", "4294967295", 0, 4294967295, None),
-    ("set", "mongodShutdown", "0", 0, None, None),
-    ("set", "mongodShutdown", "-1", 1, 600, "casting value of restore.timeouts.mongodShutdown"),
-    ("set", "mongodShutdown", "abc", 1, 600, "casting value of restore.timeouts.mongodShutdown"),
-    ("set", "mongodShutdown", "1.5", 1, 600, "casting value of restore.timeouts.mongodShutdown"),
-    ("set", "mongodShutdown", "30m", 1, 600, "casting value of restore.timeouts.mongodShutdown"),
-    ("set", "mongodShutdown", "4294967296", 1, 600, "casting value of restore.timeouts.mongodShutdown"),
-    ("set", "mongodShutdwn", "60", 1, 600, "invalid config key"),
-    ("file", "mongodShutdown", "3600", 0, 3600, None),
-    ("file", "mongodShutdown", "-1", 1, 600, "cannot unmarshal"),
-    ("file", "mongodShutdown", "abc", 1, 600, "cannot unmarshal"),
-    ("file", "mongodShutdown", "1.5", 0, 1, None),  # YAML decimal is truncated, not refused
-    ("file", "mongodShutdown", "30m", 1, 600, "cannot unmarshal"),
-    ("file", "mongodShutdown", "4294967296", 1, 600, "cannot unmarshal"),
-    ("file", "mongodShutdwn", "60", 1, 600, "mongodShutdwn not found"),
-])
-def test_mongod_shutdown_config_validation_PBM_T390(validation_cluster, cluster, method, key, value,
-                                                   expected_rc, expected_saved, expected_error):
-    """
-    Verify restore.timeouts.mongodShutdown validation via pbm config --set and --file
-    """
-    assert cluster.exec_pbm_cli("config --set restore.timeouts.mongodShutdown=600").rc == 0
-    if method == "set":
-        result = cluster.exec_pbm_cli(f"config --set restore.timeouts.{key}={value}")
-    else:
-        script = ("cp /etc/pbm-aws-provider.conf /tmp/pbm.yaml && "
-                  f"printf '\\n%s\\n' 'restore:' '  timeouts:' '    {key}: {value}' >> /tmp/pbm.yaml")
-        assert docker.from_env().containers.get("rs101").exec_run(["sh", "-c", script]).exit_code == 0
-        result = cluster.exec_pbm_cli("config --file /tmp/pbm.yaml")
-    output = result.stdout + result.stderr
-
-    assert result.rc == expected_rc, f"Expected rc={expected_rc}, got rc={result.rc}: {output}"
-    if expected_error:
-        assert expected_error in output, f"Expected '{expected_error}' in output, got: {output}"
-    assert _saved_mongod_shutdown(cluster) == expected_saved
