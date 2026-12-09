@@ -1,11 +1,13 @@
-import pytest
-import pymongo
-import time
 import os
+import time
+from datetime import UTC, datetime
+
+import pymongo
+import pytest
+from cluster import Cluster
+
 import docker
 
-from datetime import datetime
-from cluster import Cluster
 
 @pytest.fixture(scope="package")
 def config():
@@ -71,7 +73,7 @@ def test_drop_pitr_PBM_T281(start_cluster,cluster,restore_type,primary_shard,old
     for i in range(100):
         client["testdb"]["test"].insert_one({"key": i + 100, "data": i + 100})
     time.sleep(4)
-    pitr = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
+    pitr = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
     Cluster.log("Time for PITR is: " + pitr)
     time.sleep(4)
     cluster.disable_pitr(pitr)
