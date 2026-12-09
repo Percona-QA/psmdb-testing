@@ -94,11 +94,12 @@ def test_logical_full_restore_drops_data_not_in_backup_PBM_T391(start_cluster, c
     ("changed", "test.coll_before"),
     ("collection_dropped", "test.coll_before"),
     ("database_dropped", "db_before.coll"),
+    ("whole_database", "db_before.*"),
 ])
-def test_selective_restore_replaces_only_named_collection_PBM_T392(start_cluster, cluster, case, ns):
+def test_selective_restore_replaces_only_named_namespace_PBM_T392(start_cluster, cluster, case, ns):
     """
-    Verify a selective restore of one collection puts it back to the backup's copy, also when the
-    collection or its database was dropped, and leaves everything else untouched
+    Verify a selective restore of one collection or one whole database puts it back to the backup's copy,
+    also when it was dropped, and leaves everything else untouched
     """
     sharded = cluster.layout == "sharded"
     client = pymongo.MongoClient(cluster.connection)
@@ -109,6 +110,9 @@ def test_selective_restore_replaces_only_named_collection_PBM_T392(start_cluster
     db, coll = ns.split(".", 1)
     if case == "changed":
         client[db][coll].insert_many([{"_id": i} for i in range(100, 150)])
+    elif case == "whole_database":
+        client[db]["coll"].insert_many([{"_id": i} for i in range(10, 15)])
+        client[db]["coll_new"].insert_many([{"_id": i} for i in range(10)])
     elif case == "collection_dropped":
         client[db].drop_collection(coll)
         assert coll not in client[db].list_collection_names()
@@ -122,5 +126,9 @@ def test_selective_restore_replaces_only_named_collection_PBM_T392(start_cluster
     for name, count in {**before, **after}.items():
         name_db, name_coll = name.split(".", 1)
         assert client[name_db][name_coll].count_documents({}) == count, f"{name} should have {count} docs"
+    if case == "whole_database":
+        collections = client[db].list_collection_names()
+        assert collections == ["coll"], f"only coll should be left in {db}, got {collections}"
     for view_db in ["view_db_before", "view_db_after"]:
         assert "view" in client[view_db].list_collection_names(), f"{view_db}.view should be untouched"
+
