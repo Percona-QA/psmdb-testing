@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import threading
 import time
@@ -159,6 +160,53 @@ def test_general_PBM_T300(start_cluster, cluster, provider, encryption_type, bac
     if error_lines:
         error_summary = "\n".join(error_lines)
         raise AssertionError(f"Errors found in PBM logs\n{error_summary}")
+    Cluster.log("Finished successfully")
+
+@pytest.mark.jenkins
+@pytest.mark.parametrize("backup_type", ["logical", "physical"])
+@pytest.mark.timeout(600, func_only=True)
+def test_oci_endpoint_PBM_T386(start_cluster, cluster, backup_type):
+    """
+    Verifies the OCI endpointUrl value correctly points to OCI
+    and successfully stores a backup and can restore from that point
+    """
+    cluster.setup_pbm(file="/etc/oci.conf")
+    client = pymongo.MongoClient(cluster.connection)
+    major_ver = "".join(client.server_info()["version"].split(".")[:2])
+    region = json.loads(cluster.exec_pbm_cli("config --out json").stdout)["storage"]["oci"]["region"]
+    endpoint = f"https://objectstorage.{region}.oraclecloud.com"
+    result = cluster.exec_pbm_cli(f"config --set storage.oci.prefix=endpoint/{major_ver}-{backup_type} "
+                                  f"--set storage.oci.endpointUrl={endpoint}/ --out json -w")
+    assert result.rc == 0, result.stderr
+    cluster.check_pbm_status()
+    oci = json.loads(cluster.exec_pbm_cli("config --out json").stdout)["storage"]["oci"]
+    assert oci.get("endpointUrl") == endpoint, oci
+    docs = [{"_id": i, "data": f"value-{i}"} for i in range(1000)]
+    client["test"]["test_coll"].insert_many(docs)
+    backup = cluster.make_backup(backup_type)
+    client.drop_database("test")
+    if backup_type == "logical":
+        cluster.make_restore(backup, check_pbm_status=True)
+    else:
+        cluster.make_restore(backup, restart_cluster=True, check_pbm_status=True)
+    assert client["test"]["test_coll"].count_documents({}) == len(docs)
+    Cluster.log("Finished successfully")
+
+@pytest.mark.jenkins
+@pytest.mark.timeout(600, func_only=True)
+def test_oci_bad_endpoint_PBM_T387(start_cluster, cluster):
+    """
+    Verifies an incorrect OCI endpointUrl fails as expected
+    """
+    cluster.setup_pbm(file="/etc/oci.conf")
+    bad_host = "objectstorage.pbm-test.invalid"
+    result = cluster.exec_pbm_cli(f"config --set storage.oci.endpointUrl=https://{bad_host}")
+    assert result.rc == 0, result.stderr
+    result = cluster.exec_pbm_cli("backup --type=logical --wait")
+    output = result.stdout + result.stderr
+    Cluster.log(f"Backup with bad endpoint: rc={result.rc}\n{output}")
+    assert result.rc != 0, output
+    assert bad_host in output and "no such host" in output, output
     Cluster.log("Finished successfully")
 
 @pytest.mark.jenkins
