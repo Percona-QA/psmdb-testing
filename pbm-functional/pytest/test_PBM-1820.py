@@ -1,4 +1,6 @@
 import json
+import time
+from datetime import UTC, datetime
 
 import pymongo
 import pytest
@@ -44,7 +46,7 @@ def validation_cluster(cluster):
 SHUTDOWN_STEPS = {
     "first": (None, None),
     "recover": ("recoverFromOplogAsStandalone", "recover oplog as standalone"),
-    "reset": ("skipShardingConfigurationChecks", "clean-up, rs_reset"),
+    "pitr": ("disableLogicalSessionCacheRefresh=true --setParameter takeUnstableCheckpointOnShutdown", "replay pitr oplog"),
 }
 
 
@@ -73,19 +75,33 @@ def _saved_mongod_shutdown(cluster):
 
 
 @pytest.mark.timeout(600, func_only=True)
-@pytest.mark.parametrize("step, wait, wait_text", [
-    ("first", 1, "1s"),
-    ("first", 120, "2m0s"),
-    ("recover", 5, "5s"),
-    ("reset", 5, "5s"),
+@pytest.mark.parametrize("backup_type, step, wait, wait_text", [
+    ("physical", "first", 1, "1s"),
+    ("physical", "recover", 5, "5s"),
+    ("incremental", "recover", 5, "5s"),
+    ("pitr", "pitr", 5, "5s"),
 ])
-def test_physical_restore_mongod_shutdown_timeout_PBM_T388(start_cluster, cluster, step, wait, wait_text):
+def test_physical_restore_mongod_shutdown_timeout_PBM_T388(start_cluster, cluster, backup_type, step, wait, wait_text):
     """
-    Verify physical restore fails when a mongod shutdown takes longer than restore.timeouts.mongodShutdown,
-    for the first shutdown and the temporary mongod shutdowns
+    Verify physical, incremental and physical + PITR restores fail when a mongod shutdown takes longer than
+    restore.timeouts.mongodShutdown, for the first shutdown and the temporary mongod shutdowns
     """
-    pymongo.MongoClient(cluster.connection)["test"]["test"].insert_many([{"_id": i} for i in range(1000)])
-    backup = cluster.make_backup("physical")
+    client = pymongo.MongoClient(cluster.connection)
+    client["test"]["test"].insert_many([{"_id": i} for i in range(1000)])
+    if backup_type == "incremental":
+        cluster.make_backup("incremental --base")
+        client["test"]["test"].insert_many([{"_id": i} for i in range(1000, 1100)])
+        backup = cluster.make_backup("incremental")
+    elif backup_type == "pitr":
+        base = cluster.make_backup("physical")
+        cluster.enable_pitr(pitr_extra_args="--set pitr.oplogSpanMin=0.1")
+        client["test"]["test"].insert_many([{"_id": i} for i in range(1000, 1100)])
+        time.sleep(2)
+        pitr = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        cluster.disable_pitr(pitr)
+        backup = f"--time={pitr} --base-snapshot={base}"
+    else:
+        backup = cluster.make_backup("physical")
     result = cluster.exec_pbm_cli(f"config --set restore.timeouts.mongodShutdown={wait}")
     assert result.rc == 0, result.stdout + result.stderr
 
