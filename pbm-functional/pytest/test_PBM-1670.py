@@ -1,8 +1,11 @@
+import copy
+import time
 from datetime import UTC, datetime
 
 import pymongo
 import pytest
 from cluster import Cluster
+from data_integrity_check import compare_data_state, get_data_state
 
 CONFIGS = {
     "rs": {"_id": "rs1", "members": [{"host": "rs101"}]},
@@ -41,16 +44,35 @@ def _create_data(client, sharded, suffix):
     client["test"].create_collection(f"timeseries_{suffix}", timeseries={"timeField": "t"})
     client[f"view_db_{suffix}"].create_collection("view", viewOn="source", pipeline=[])
     if sharded:
-        # a database whose home is the second shard, and a collection spread over both shards
+        # a database whose home is the second shard, and a collection spread over both shards.
+        # Sharded on "k", not "_id": a {_id: "hashed"} index can be lost on restore (PBM-1839)
         client.admin.command({"enableSharding": f"rs2_db_{suffix}", "primaryShard": "rs2"})
         client.admin.command({"enableSharding": f"sharded_db_{suffix}", "primaryShard": "rs1"})
-        client.admin.command("shardCollection", f"sharded_db_{suffix}.coll", key={"_id": "hashed"})
+        client.admin.command("shardCollection", f"sharded_db_{suffix}.coll", key={"k": "hashed"})
         counts.update({f"rs2_db_{suffix}.coll": 10, f"sharded_db_{suffix}.coll": 100})
     for ns, count in counts.items():
         db, coll = ns.split(".", 1)
-        docs = [{"_id": i, "t": datetime.now(UTC)} for i in range(count)]
+        docs = [{"_id": i, "k": i, "t": datetime.now(UTC)} for i in range(count)]
         client[db][coll].insert_many(docs)
     return counts
+
+
+def _create_after_data(client, sharded):
+    """Creates the "after" items and 50 extra documents in test.coll_before"""
+    after = _create_data(client, sharded, "after")
+    client["test"]["coll_before"].insert_many([{"_id": i} for i in range(100, 150)])
+    after_dbs = {ns.split(".")[0] for ns in after} - {"test"} | {"view_db_after"}
+    databases = client.list_database_names()
+    assert after_dbs <= set(databases), f"setup failed, expected {after_dbs} in {databases}"
+
+
+def _check_full_restore(cluster, expected_state):
+    """Checks the system databases are kept and the user data matches `expected_state` exactly"""
+    databases = pymongo.MongoClient(cluster.connection).list_database_names()
+    system_dbs = {"admin", "config"} if cluster.layout == "sharded" else {"admin", "config", "local"}
+    assert system_dbs <= set(databases), f"system databases {system_dbs} should be kept, got {databases}"
+    diffs = compare_data_state(expected_state, get_data_state(cluster))
+    assert not diffs, "data after the restore differs from the restore point:\n" + "\n".join(diffs)
 
 
 @pytest.mark.timeout(600, func_only=True)
@@ -61,33 +83,59 @@ def test_logical_full_restore_drops_data_not_in_backup_PBM_T391(start_cluster, c
     """
     sharded = cluster.layout == "sharded"
     client = pymongo.MongoClient(cluster.connection)
-    before = _create_data(client, sharded, "before")
+    _create_data(client, sharded, "before")
+    state_at_backup = get_data_state(cluster)
     backup = cluster.make_backup("logical")
-
-    after = _create_data(client, sharded, "after")
-    client["test"]["coll_before"].insert_many([{"_id": i} for i in range(100, 150)])
-    after_dbs = {ns.split(".")[0] for ns in after} - {"test"} | {"view_db_after"}
-    databases = client.list_database_names()
-    assert after_dbs <= set(databases), f"setup failed, expected {after_dbs} in {databases}"
+    _create_after_data(client, sharded)
 
     cluster.make_restore(backup, check_pbm_status=True)
 
+    _check_full_restore(cluster, state_at_backup)
+
+
+@pytest.mark.timeout(600, func_only=True)
+def test_logical_pitr_restore_drops_data_after_restore_time_PBM_T393(start_cluster, cluster):
+    """
+    Verify a full logical PITR restore brings back everything up to the restore time and removes the
+    databases, collections and documents created after it
+    """
+    sharded = cluster.layout == "sharded"
     client = pymongo.MongoClient(cluster.connection)
-    databases = client.list_database_names()
-    assert {"admin", "config"} <= set(databases), f"system databases should be kept, got {databases}"
-    if not sharded:
-        assert "local" in databases, f"local should be kept, got {databases}"
-    for db in after_dbs:
-        assert db not in databases, f"{db} should be removed, got {databases}"
-    collections = [c for c in client["test"].list_collection_names() if not c.startswith("system.")]
-    assert sorted(collections) == ["coll_before", "timeseries_before"], f"unexpected collections in test: {collections}"
-    for ns, count in before.items():
-        db, coll = ns.split(".", 1)
-        assert client[db][coll].count_documents({}) == count, f"{ns} should have {count} docs"
-    assert "view" in client["view_db_before"].list_collection_names(), "view_db_before.view should be restored"
-    if sharded:
-        home = client["config"]["databases"].find_one({"_id": "rs2_db_before"})["primary"]
-        assert home == "rs2", f"rs2_db_before should still live on rs2, got {home}"
+    _create_data(client, sharded, "before")
+    cluster.make_backup("logical")
+    cluster.enable_pitr(pitr_extra_args="--set pitr.oplogSpanMin=0.1")
+    # created after the backup but before the restore time, so replayed from the oplog
+    _create_data(client, sharded, "middle")
+    state_at_pitr = get_data_state(cluster)
+    time.sleep(2)
+    pitr = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    time.sleep(2)
+    _create_after_data(client, sharded)
+    cluster.disable_pitr(pitr)
+
+    cluster.make_restore(f"--time={pitr}", check_pbm_status=True)
+
+    _check_full_restore(cluster, state_at_pitr)
+
+
+def _expected_after_selective(at_backup, before_restore, db, coll):
+    """
+    Works out what the data should look like after restoring only `db.coll` (or the whole db when coll is "*").
+    """
+    expected = copy.deepcopy(before_restore)
+    for rs in set(at_backup) | set(expected):
+        backup_colls = at_backup.get(rs, {}).get(db, {})
+        current = expected.setdefault(rs, {})
+        if coll == "*":
+            current[db] = dict(backup_colls)
+        else:
+            current.setdefault(db, {}).pop(coll, None)
+            if coll in backup_colls:
+                current[db][coll] = backup_colls[coll]
+        if not current[db]:
+            del current[db]
+    return expected
+
 
 @pytest.mark.timeout(600, func_only=True)
 @pytest.mark.parametrize("case, ns", [
@@ -103,10 +151,11 @@ def test_selective_restore_replaces_only_named_namespace_PBM_T392(start_cluster,
     """
     sharded = cluster.layout == "sharded"
     client = pymongo.MongoClient(cluster.connection)
-    before = _create_data(client, sharded, "before")
+    _create_data(client, sharded, "before")
+    at_backup = get_data_state(cluster)
     backup = cluster.make_backup("logical")
 
-    after = _create_data(client, sharded, "after")
+    _create_data(client, sharded, "after")
     db, coll = ns.split(".", 1)
     if case == "changed":
         client[db][coll].insert_many([{"_id": i} for i in range(100, 150)])
@@ -119,16 +168,9 @@ def test_selective_restore_replaces_only_named_namespace_PBM_T392(start_cluster,
     else:
         client.drop_database(db)
         assert db not in client.list_database_names()
+    expected = _expected_after_selective(at_backup, get_data_state(cluster), db, coll)
 
     cluster.make_restore(backup, restore_opts=[f"--ns={ns}"], check_pbm_status=True)
 
-    client = pymongo.MongoClient(cluster.connection)
-    for name, count in {**before, **after}.items():
-        name_db, name_coll = name.split(".", 1)
-        assert client[name_db][name_coll].count_documents({}) == count, f"{name} should have {count} docs"
-    if case == "whole_database":
-        collections = client[db].list_collection_names()
-        assert collections == ["coll"], f"only coll should be left in {db}, got {collections}"
-    for view_db in ["view_db_before", "view_db_after"]:
-        assert "view" in client[view_db].list_collection_names(), f"{view_db}.view should be untouched"
-
+    diffs = compare_data_state(expected, get_data_state(cluster))
+    assert not diffs, f"after restoring {ns} the data is not as expected:\n" + "\n".join(diffs)
