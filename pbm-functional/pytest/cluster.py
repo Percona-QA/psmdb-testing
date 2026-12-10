@@ -336,7 +336,8 @@ class Cluster:
                     if 'hidden' not in host or not host['hidden']:
                         conn = conn + host['host'] + ':27017,'
                 conn = conn[:-1]
-                shards.append(conn)
+                # optional shard name, when the shard should not be named after its replica set
+                shards.append({"addShard": conn, **({"name": shard["name"]} if "name" in shard else {})})
             conn = self.config['configserver']['_id'] + "/"
             for host in self.config['configserver']['members']:
                 Cluster.log("Creating container " + host['host'])
@@ -397,15 +398,15 @@ class Cluster:
             set_default_rw_done = False
             for shard in shards:
                 try:
-                    result = client.admin.command("addShard", shard)
-                    Cluster.log("Adding shard \"" + shard + "\":\n" + str(result))
+                    result = client.admin.command(shard)
+                    Cluster.log("Adding shard " + str(shard) + ":\n" + str(result))
                 except pymongo.errors.OperationFailure as e:
                     errmsg = str(e.details.get("errmsg", ""))
                     if e.code == 96 and "setDefaultRWConcern" in errmsg and not set_default_rw_done:
                         client.admin.command({"setDefaultRWConcern": 1, "defaultWriteConcern": {"w": "majority"}})
                         set_default_rw_done = True
-                        result = client.admin.command("addShard", shard)
-                        Cluster.log("Adding shard \"" + shard + "\" (after setDefaultRWConcern):\n" + str(result))
+                        result = client.admin.command(shard)
+                        Cluster.log("Adding shard " + str(shard) + " (after setDefaultRWConcern):\n" + str(result))
                     else:
                         raise
         self.restart_pbm_agents()
@@ -727,6 +728,7 @@ class Cluster:
         primary = replicaset['members'][0]['host']
         primary = testinfra.get_host("docker://" + primary)
         rs = copy.deepcopy(replicaset)
+        rs.pop('name', None)
         rs['members'][0]['priority'] = 1000
         for id, data in enumerate(rs['members']):
             rs['members'][id]['_id'] = id
