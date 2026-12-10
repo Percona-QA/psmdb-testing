@@ -2,8 +2,11 @@ import copy
 import time
 from datetime import UTC, datetime
 
+import boto3
 import pymongo
 import pytest
+import testinfra
+from botocore.config import Config
 from cluster import Cluster
 from data_integrity_check import compare_data_state, get_data_state
 
@@ -185,3 +188,39 @@ def test_selective_restore_replaces_only_named_namespace_PBM_T392(start_cluster,
 
     diffs = compare_data_state(expected, get_data_state(cluster))
     assert not diffs, f"after restoring {ns} the data is not as expected:\n" + "\n".join(diffs)
+
+
+def _break_backup_manifests(backup):
+    """Overwrites the list of contents (metadata.json) of every replica set in the backup with text PBM can't read."""
+    s3 = boto3.client("s3", endpoint_url="http://minio:9000", aws_access_key_id="minio1234",
+                      aws_secret_access_key="minio1234", region_name="us-east-1",
+                      config=Config(s3={"addressing_style": "path"}, signature_version="s3v4"))
+    objects = s3.list_objects_v2(Bucket="bcp", Prefix=f"pbme2etest/{backup}/").get("Contents", [])
+    manifests = [o["Key"] for o in objects if o["Key"].endswith("/metadata.json")]
+    assert manifests, f"no metadata.json found for backup {backup}: {[o['Key'] for o in objects]}"
+    for key in manifests:
+        s3.put_object(Bucket="bcp", Key=key, Body=b"this is not a backup manifest")
+
+
+@pytest.mark.timeout(600, func_only=True)
+@pytest.mark.parametrize("restore_opts", ["", "--ns=test.coll_before"], ids=["full", "selective"])
+def test_restore_with_unreadable_backup_keeps_data_PBM_T394(start_cluster, cluster, restore_opts):
+    """
+    If the backup's list of contents can't be read, the restore must fail before PBM deletes anything.
+    """
+    client = pymongo.MongoClient(cluster.connection)
+    sharded = cluster.layout == "sharded"
+    _create_data(client, sharded, "before")
+    backup = cluster.make_backup("logical")
+    _create_after_data(client, sharded)
+    before_restore = get_data_state(cluster)
+    _break_backup_manifests(backup)
+
+    result = testinfra.get_host("docker://" + cluster.pbm_cli).run(f"timeout 240 pbm restore -y {backup} {restore_opts} --wait")
+    output = result.stdout + result.stderr
+    Cluster.log("Restore output:\n" + output)
+    assert result.rc != 0, f"restore from a broken backup should fail:\n{output}"
+    assert "validate snapshot manifest before cleanup" in output, f"unexpected restore error:\n{output}"
+
+    diffs = compare_data_state(before_restore, get_data_state(cluster))
+    assert not diffs, "data changed although the restore failed:\n" + "\n".join(diffs)
