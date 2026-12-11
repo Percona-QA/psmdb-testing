@@ -249,7 +249,7 @@ def _run_chunk_operations_scenario(cluster, primary_shard, target_shard):
 
 
 @pytest.mark.timeout(600, func_only=True)
-def test_logical_selective_pitr_chunk_operations(start_cluster, cluster):
+def test_logical_selective_pitr_chunk_operations_PBM_T391(start_cluster, cluster):
     """
     PBM-1686: Verify selective logical PITR replays split, moveChunk, moveRange,
     and mergeChunks for selected collections while preserving excluded collections.
@@ -258,7 +258,7 @@ def test_logical_selective_pitr_chunk_operations(start_cluster, cluster):
 
 
 @pytest.mark.timeout(600, func_only=True)
-def test_logical_selective_pitr_post_snapshot_collections(start_cluster, cluster):
+def test_logical_selective_pitr_post_snapshot_collections_PBM_T392(start_cluster, cluster):
     """
     PBM-1686: Verify selective logical PITR restores collections created after
     the base snapshot (both sharded and unsharded) while leaving excluded
@@ -338,7 +338,7 @@ def test_logical_selective_pitr_post_snapshot_collections(start_cluster, cluster
 
 
 @pytest.mark.timeout(600, func_only=True)
-def test_logical_selective_pitr_chunk_operations_config_shard(
+def test_logical_selective_pitr_chunk_operations_config_shard_PBM_T393(
     start_config_shard_cluster,
     config_shard_cluster,
 ):
