@@ -1,7 +1,8 @@
 import os
 import re
-import requests
+
 import pytest
+import requests
 from packaging import version
 
 PBM_VER = os.environ.get("PBM_VERSION")
