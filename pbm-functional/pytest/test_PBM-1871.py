@@ -2,6 +2,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import pymongo
@@ -78,17 +79,19 @@ def load_bulk_data(client):
 
 def writer(connection, db_name, stop_event):
     """
-    Keep writing until stop_event is set: each loop adds a new Ledger entry and sets the Counter to the same number.
+    Keep writing until stop_event is set: each loop adds document N to Live and deletes document N-1.
+    Replayed in order, exactly one document is left. Out of order, a delete runs before its insert and
+    that document is never removed, so extra documents are left.
     """
     client = pymongo.MongoClient(connection)
-    db = client[db_name]
-    seq = 0
+    live = client[db_name]["Live"]
+    n = 0
     try:
         while not stop_event.is_set():
-            seq += 1
+            n += 1
             with client.start_session() as session, session.start_transaction():
-                db["Ledger"].insert_one({"seq": seq}, session=session)
-                db["Counter"].update_one({"_id": 1}, {"$set": {"seq": seq}}, upsert=True, session=session)
+                live.insert_one({"_id": n}, session=session)
+                live.delete_one({"_id": n - 1}, session=session)
             time.sleep(0.05)
     finally:
         client.close()
@@ -122,17 +125,16 @@ def test_logical_restore_replays_chunks_in_order_PBM_T398(start_cluster, cluster
     """
     client = pymongo.MongoClient(cluster.connection)
     load_bulk_data(client)
-    client["SwapTest"].create_collection("Ledger")
-    client["SwapTest"].create_collection("Counter")
+    client["SwapTest"].create_collection("Live")
 
     stop_event = threading.Event()
-    thread = threading.Thread(target=writer, args=(cluster.connection, "SwapTest", stop_event))
-    thread.start()
-    try:
-        backup = cluster.make_backup("logical", compression="gzip", **{"compression-level": 9})
-    finally:
-        stop_event.set()
-        thread.join()
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(writer, cluster.connection, "SwapTest", stop_event)
+        try:
+            backup = cluster.make_backup("logical", compression="gzip", **{"compression-level": 9})
+        finally:
+            stop_event.set()
+    future.result()
 
     cluster.make_restore(backup, restore_opts=['--ns="SwapTest.*"'])
     replayed = replayed_backup_chunks(cluster)
@@ -140,11 +142,10 @@ def test_logical_restore_replays_chunks_in_order_PBM_T398(start_cluster, cluster
     _, chunks = replayed.popitem()
     assert len(chunks) >= MIN_CHUNKS, f"backup has only {len(chunks)} oplog chunks, need {MIN_CHUNKS}+"
     in_order = in_time_order(chunks)
-    counter = client["SwapTest"]["Counter"].find_one({"_id": 1})["seq"]
-    ledger_max = client["SwapTest"]["Ledger"].find_one(sort=[("seq", -1)])["seq"]
+    live_docs = client["SwapTest"]["Live"].count_documents({})
     client.close()
-    assert in_order and counter == ledger_max, (
-        f"Out-of-order oplog replay: in order={in_order}, Counter.seq={counter}, max(Ledger.seq)={ledger_max}"
+    assert in_order and live_docs == 1, (
+        f"Out-of-order oplog replay: in order={in_order}, Live documents={live_docs} (expected 1)"
     )
 
 
@@ -158,23 +159,20 @@ def test_logical_pitr_restore_replays_chunks_in_order_sharded_PBM_T399(start_sha
     client = pymongo.MongoClient(cluster.connection)
     for shard, db_name in SHARD_DBS.items():
         client.admin.command("enableSharding", db_name, primaryShard=shard)
-        client[db_name].create_collection("Ledger")
-        client[db_name].create_collection("Counter")
+        client[db_name].create_collection("Live")
     load_bulk_data(client)
 
     stop_event = threading.Event()
-    threads = [threading.Thread(target=writer, args=(cluster.connection, db_name, stop_event))
-               for db_name in SHARD_DBS.values()]
-    for thread in threads:
-        thread.start()
-    try:
-        cluster.make_backup("logical", compression="gzip", **{"compression-level": 9})
-        cluster.enable_pitr(pitr_extra_args="--set pitr.oplogSpanMin=0.1")
-        time.sleep(10)
-    finally:
-        stop_event.set()
-        for thread in threads:
-            thread.join()
+    with ThreadPoolExecutor() as pool:
+        futures = [pool.submit(writer, cluster.connection, db_name, stop_event) for db_name in SHARD_DBS.values()]
+        try:
+            cluster.make_backup("logical", compression="gzip", **{"compression-level": 9})
+            cluster.enable_pitr(pitr_extra_args="--set pitr.oplogSpanMin=0.1")
+            time.sleep(10)
+        finally:
+            stop_event.set()
+    for future in futures:
+        future.result()
     pitr = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
     cluster.disable_pitr(pitr)
 
@@ -188,11 +186,9 @@ def test_logical_pitr_restore_replays_chunks_in_order_sharded_PBM_T399(start_sha
             continue
         assert len(chunks) >= MIN_CHUNKS, f"{rs}: backup has only {len(chunks)} oplog chunks, need {MIN_CHUNKS}+"
         in_order = in_time_order(chunks)
-        db = client[SHARD_DBS[rs]]
-        counter = db["Counter"].find_one({"_id": 1})["seq"]
-        ledger_max = db["Ledger"].find_one(sort=[("seq", -1)])["seq"]
-        result = f"{rs}: {len(chunks)} chunks, in time order: {in_order}, Counter.seq={counter}, max(Ledger.seq)={ledger_max}"
-        if not in_order or counter != ledger_max:
+        live_docs = client[SHARD_DBS[rs]]["Live"].count_documents({})
+        result = f"{rs}: {len(chunks)} chunks, in time order: {in_order}, Live documents={live_docs} (expected 1)"
+        if not in_order or live_docs != 1:
             failures.append(result)
     client.close()
     assert not failures, "Out-of-order oplog replay:\n" + "\n".join(failures)
