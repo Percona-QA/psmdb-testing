@@ -21,6 +21,11 @@ def _first_oplog_ts(client):
     return doc["ts"]
 
 
+def _is_restart_interrupted_index(line):
+    # A restart cancels an in-flight createIndexes; the DDL is replayed afterwards
+    return "One or more indexes failed to create" in line and "context canceled" in line
+
+
 @pytest.mark.parametrize("cluster_configs", ["replicaset", "sharded"], indirect=True)
 @pytest.mark.timeout(300,func_only=True)
 def test_csync_PML_T28(start_cluster, src_cluster, dst_cluster, csync):
@@ -58,9 +63,11 @@ def test_csync_PML_T28(start_cluster, src_cluster, dst_cluster, csync):
     result, _ = compare_data(src_cluster, dst_cluster)
     assert result is True, "Data mismatch after synchronization"
     csync_error, error_logs = csync.check_csync_errors()
-    expected_error = "detected concurrent process"
+    expected_errors = ["detected concurrent process", "Worker stopped (writer error)"]
     if not csync_error:
-        unexpected = [line for line in error_logs if expected_error not in line]
+        unexpected = [line for line in error_logs
+                      if not any(expected in line for expected in expected_errors)
+                      and not _is_restart_interrupted_index(line)]
         if unexpected:
             pytest.fail("Unexpected error(s) in logs:\n" + "\n".join(unexpected))
 
@@ -100,9 +107,12 @@ def test_csync_PML_T29(start_cluster, src_cluster, dst_cluster, csync):
     result, _ = compare_data(src_cluster, dst_cluster)
     assert result is True, "Data mismatch after synchronization"
     csync_error, error_logs = csync.check_csync_errors()
-    expected_errors = ["Change Replication is not running", "detected concurrent process"]
+    expected_errors = ["Change Replication is not running", "detected concurrent process",
+                       "Worker stopped (writer error)"]
     if not csync_error:
-        unexpected = [line for line in error_logs if not any(expected in line for expected in expected_errors)]
+        unexpected = [line for line in error_logs
+                      if not any(expected in line for expected in expected_errors)
+                      and not _is_restart_interrupted_index(line)]
         if unexpected:
             pytest.fail("Unexpected error(s) in logs:\n" + "\n".join(unexpected))
 

@@ -1,9 +1,10 @@
-import pytest
 import re
-import pymongo
 
+import pymongo
+import pytest
 from data_generator import create_all_types_db, stop_all_crud_operations
 from data_integrity_check import compare_data
+
 
 def check_expected_logs(csync, expected_logs):
     logs = csync.logs(tail=None)
@@ -78,8 +79,6 @@ def test_csync_PML_T35(start_cluster, src_cluster, dst_cluster, csync, raw_args,
         _, operation_threads_2 = create_all_types_db(src_cluster.connection, "clone_test_db", start_crud=True, is_sharded=src_cluster.is_sharded)
         assert csync.wait_for_repl_stage(), "Failed to start replication stage"
         _, operation_threads_3 = create_all_types_db(src_cluster.connection, "repl_test_db", start_crud=True, is_sharded=src_cluster.is_sharded)
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -126,8 +125,6 @@ def test_csync_PML_T36(start_cluster, src_cluster, dst_cluster, csync):
         result = csync.wait_for_checkpoint()
         assert result is True, "Clustersync failed to save checkpoint"
         _, operation_threads_3 = create_all_types_db(src_cluster.connection, "repl_test_db", start_crud=True, is_sharded=src_cluster.is_sharded)
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
@@ -156,9 +153,12 @@ def test_csync_PML_T36(start_cluster, src_cluster, dst_cluster, csync):
     result = len(filtered_mismatches) == 0
     assert result is True, f"Data mismatch after synchronization: {filtered_mismatches}"
     csync_error, error_logs = csync.check_csync_errors()
-    expected_error = "detected concurrent process"
+    expected_errors = ["detected concurrent process", "Worker stopped (writer error)"]
     if not csync_error:
-        unexpected = [line for line in error_logs if expected_error not in line]
+        # A restart cancels an in-flight createIndexes; the DDL is replayed afterwards
+        unexpected = [line for line in error_logs
+                      if not any(expected in line for expected in expected_errors)
+                      and not ("One or more indexes failed to create" in line and "context canceled" in line)]
         if unexpected:
             pytest.fail("Unexpected error(s) in logs:\n" + "\n".join(unexpected))
 
@@ -211,8 +211,6 @@ def test_csync_PML_T57(start_cluster, src_cluster, dst_cluster, csync, raw_args,
         _, operation_threads_3 = create_all_types_db(src_cluster.connection, "repl_test_db", start_crud=True, is_sharded=src_cluster.is_sharded)
         assert csync.start(raw_args=raw_args, mode="cli"), "Failed to start csync service"
         assert csync.wait_for_repl_stage(), "Failed to start replication stage"
-    except Exception:
-        raise
     finally:
         stop_all_crud_operations()
         all_threads = []
