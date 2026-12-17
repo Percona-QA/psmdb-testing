@@ -9,8 +9,8 @@ import pymongo
 import pytest
 from cluster import Cluster
 
-BACKUP_SPAN_MIN = 0.017
-BULK_DOCS = 400000
+BACKUP_SPAN_MIN = 0.05
+BULK_DOCS = 1000000
 MIN_CHUNKS = 8
 
 SHARD_DBS = {"rs1": "SwapTest1", "rs2": "SwapTest2"}
