@@ -98,6 +98,12 @@ def node_client(cluster: Cluster, host: str) -> pymongo.MongoClient:
         serverSelectionTimeoutMS=5000, socketTimeoutMS=20000,
     )
 
+def wait_for_writable_primary(client: pymongo.MongoClient, timeout=60) -> None:
+    deadline = time.monotonic() + timeout
+    while not client.admin.command("hello").get("isWritablePrimary"):
+        assert time.monotonic() < deadline, f"target member did not become primary within {timeout}s"
+        time.sleep(0.5)
+
 def arm_failpoint(cleanup: ExitStack, client: pymongo.MongoClient, name: str) -> int:
     # Even if the enable command's response is lost, try to turn it off.
     cleanup.callback(client.admin.command, "configureFailPoint", name, mode="off")
@@ -306,7 +312,7 @@ def test_majority_unreachable_during_clone_PML_T139(start_cluster, src_cluster, 
 
     with ExitStack() as target:
         primary = target.enter_context(node_client(dst_cluster, dst_cluster.primary_hosts[0]))
-        assert primary.admin.command("hello")["isWritablePrimary"], "unexpected target primary"
+        wait_for_writable_primary(primary)
         secondaries = [
             target.enter_context(node_client(dst_cluster, host))
             for host in dst_cluster.mongod_hosts[1:]
