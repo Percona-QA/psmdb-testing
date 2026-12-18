@@ -7,6 +7,7 @@ services:
       - .:/test
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - fs:/backups
+      - alt_mongodb:/opt/mongodb
     container_name: test
     hostname: test
     environment:
@@ -17,6 +18,7 @@ services:
       - GIT_URL=https://github.com/percona/percona-backup-mongodb
       - GIT_BRANCH=${PBM_BRANCH:-dev}
       - KMS_ID=${KMS_ID:-}
+      - LATEST_PSMDB=${LATEST_PSMDB:-9.0}
     networks:
       - test
 
@@ -195,3 +197,5 @@ volumes:
     name: keytabs
   gocoverdir:
     name: gocoverdir
+  alt_mongodb:
+    name: alt_mongodb
