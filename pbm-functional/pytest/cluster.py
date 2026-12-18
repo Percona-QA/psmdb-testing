@@ -1,15 +1,20 @@
 import concurrent.futures
 import copy
+import glob
 import json
 import os
 import re
+import shutil
+import tarfile
 import time
 from datetime import datetime
 
 import pymongo
+import requests
 import testinfra
 from azure.core.exceptions import ResourceExistsError
 from azure.storage.blob import BlobServiceClient
+from packaging import version as pkg_version
 
 import docker
 
@@ -263,16 +268,16 @@ class Cluster:
             for host in self.config['members']:
                 Cluster.log("Creating container " + host['host'])
                 pbm_mongodb_uri = copy.deepcopy(self.pbm_mongodb_uri)
-                if 'tags' in host and 'ce' in host['tags'] and host['tags']['ce'] == "true":
-                    autostart_ce = "true"
+                if 'tags' in host and (host['tags'].get('ce') == "true" or host['tags'].get('alt') == "true"):
+                    autostart_alt = "true"
                     autostart_psmdb = "false"
                 else:
-                    autostart_ce = "false"
+                    autostart_alt = "false"
                     autostart_psmdb = "true"
                 if "authMechanism=GSSAPI" in pbm_mongodb_uri:
                     pbm_mongodb_uri = pbm_mongodb_uri.replace("127.0.0.1",host['host'])
                 mongod_args = host.pop("mongod_extra_args", self.mongod_extra_args)
-                env_list = ["AUTOSTART_CE=" + autostart_ce, "AUTOSTART_PSMDB=" + autostart_psmdb,
+                env_list = ["AUTOSTART_ALT=" + autostart_alt, "AUTOSTART_PSMDB=" + autostart_psmdb,
                             "PBM_MONGODB_URI=" + pbm_mongodb_uri, "DATADIR=" + self.mongod_datadir,
                             "KRB5_KTNAME=/keytabs/" + host['host'] + "/mongodb.keytab",
                             "KRB5_CLIENT_KTNAME=/keytabs/" + host['host'] + "/pbm.keytab",
@@ -286,7 +291,7 @@ class Cluster:
                     detach=True,
                     network='test',
                     environment=env_list,
-                    volumes=["fs:/backups","keytabs:/keytabs","gocoverdir:/gocoverdir"],
+                    volumes=["fs:/backups","keytabs:/keytabs","gocoverdir:/gocoverdir","alt_mongodb:/opt/mongodb"],
                     cap_add=["NET_ADMIN", "NET_RAW"]
                 )
                 if host.get('arbiterOnly'):
@@ -302,16 +307,16 @@ class Cluster:
                 for host in shard['members']:
                     Cluster.log("Creating container " + host['host'])
                     pbm_mongodb_uri = copy.deepcopy(self.pbm_mongodb_uri)
-                    if 'tags' in host and 'ce' in host['tags'] and host['tags']['ce'] == 'true':
-                        autostart_ce = "true"
+                    if 'tags' in host and (host['tags'].get('ce') == 'true' or host['tags'].get('alt') == 'true'):
+                        autostart_alt = "true"
                         autostart_psmdb = "false"
                     else:
-                        autostart_ce = "false"
+                        autostart_alt = "false"
                         autostart_psmdb = "true"
                     if "authMechanism=GSSAPI" in pbm_mongodb_uri:
                         pbm_mongodb_uri = pbm_mongodb_uri.replace("127.0.0.1",host['host'])
                     mongod_args = host.pop("mongod_extra_args", self.mongod_extra_args)
-                    env_list = ["AUTOSTART_CE=" + autostart_ce, "AUTOSTART_PSMDB=" + autostart_psmdb,
+                    env_list = ["AUTOSTART_ALT=" + autostart_alt, "AUTOSTART_PSMDB=" + autostart_psmdb,
                                 "PBM_MONGODB_URI=" + pbm_mongodb_uri, "DATADIR=" + self.mongod_datadir,
                                 "KRB5_KTNAME=/keytabs/" + host['host'] + "/mongodb.keytab",
                                 "KRB5_CLIENT_KTNAME=/keytabs/" + host['host'] + "/pbm.keytab",
@@ -326,7 +331,7 @@ class Cluster:
                         detach=True,
                         network='test',
                         environment=env_list,
-                        volumes=["fs:/backups","keytabs:/keytabs","gocoverdir:/gocoverdir"]
+                        volumes=["fs:/backups","keytabs:/keytabs","gocoverdir:/gocoverdir","alt_mongodb:/opt/mongodb"]
                     )
                     if host.get('arbiterOnly'):
                         self.__delete_pbm(host['host'])
@@ -339,16 +344,16 @@ class Cluster:
             for host in self.config['configserver']['members']:
                 Cluster.log("Creating container " + host['host'])
                 pbm_mongodb_uri = copy.deepcopy(self.pbm_mongodb_uri)
-                if 'tags' in host and 'ce' in host['tags'] and host['tags']['ce'] == 'true':
-                    autostart_ce = "true"
+                if 'tags' in host and (host['tags'].get('ce') == 'true' or host['tags'].get('alt') == 'true'):
+                    autostart_alt = "true"
                     autostart_psmdb = "false"
                 else:
-                    autostart_ce = "false"
+                    autostart_alt = "false"
                     autostart_psmdb = "true"
                 if "authMechanism=GSSAPI" in pbm_mongodb_uri:
                     pbm_mongodb_uri = pbm_mongodb_uri.replace("127.0.0.1",host['host'])
                 mongod_args = host.pop("mongod_extra_args", self.mongod_extra_args)
-                env_list = ["AUTOSTART_CE=" + autostart_ce, "AUTOSTART_PSMDB=" + autostart_psmdb,
+                env_list = ["AUTOSTART_ALT=" + autostart_alt, "AUTOSTART_PSMDB=" + autostart_psmdb,
                             "PBM_MONGODB_URI=" + pbm_mongodb_uri, "DATADIR=" + self.mongod_datadir,
                             "KRB5_KTNAME=/keytabs/" + host['host'] + "/mongodb.keytab",
                             "KRB5_CLIENT_KTNAME=/keytabs/" + host['host'] + "/pbm.keytab",
@@ -364,7 +369,7 @@ class Cluster:
                     detach=True,
                     network='test',
                     environment=env_list,
-                    volumes=["fs:/backups","keytabs:/keytabs","gocoverdir:/gocoverdir"]
+                    volumes=["fs:/backups","keytabs:/keytabs","gocoverdir:/gocoverdir","alt_mongodb:/opt/mongodb"]
                 )
                 if host.get('arbiterOnly'):
                     self.__delete_pbm(host['host'])
@@ -1190,47 +1195,326 @@ class Cluster:
             result = client.admin.command("balancerStart")
             Cluster.log("Starting balancer: " + str(result))
 
-    @staticmethod
-    def psmdb_to_ce(host):
-        n=testinfra.get_host("docker://" + host)
-        state=n.check_output("mongo --quiet --eval 'db.hello().secondary'")
-        Cluster.log("Is mongodb on " + host + " secondary? - " + state)
-        n.check_output('supervisorctl stop mongod')
-        n.check_output('supervisorctl start mongod-ce')
-        Cluster.log("Node " + host + " is now running mongodb CE")
-        n.check_output('supervisorctl restart pbm-agent')
-        time.sleep(5)
-        timeout = time.time() + 30
-        while True:
-            newstate=n.check_output("mongo --quiet --eval 'db.hello().secondary'")
-            Cluster.log("Is mongodb on " + host + " secondary? - " + newstate)
-            if newstate == state:
-                break
-            if time.time() > timeout:
-                assert False
-            time.sleep(1)
-        Cluster.log("Mongodb on " + host + " is in previous state, is secondary: " + newstate)
+    ALT_MONGODB_DIR = "/opt/mongodb"
+    PERCONA_DOWNLOADS_API = "https://www.percona.com/wp-admin/admin-ajax.php"
+    LATEST_PSMDB = os.environ.get("LATEST_PSMDB", "9.0")
 
     @staticmethod
-    def ce_to_psmdb(host):
-        n=testinfra.get_host("docker://" + host)
-        state=n.check_output("mongo --quiet --eval 'db.hello().secondary'")
-        Cluster.log("Is mongodb on " + host + " secondary? - " + state)
-        n.check_output('supervisorctl stop mongod-ce')
-        n.check_output('supervisorctl start mongod')
-        Cluster.log("Node " + host + " is now running PSMDB")
-        n.check_output('supervisorctl restart pbm-agent')
+    def inspect_base_mongod():
+        """Inspect base replica_member/local image for mongod version, arch, and OS tarball tag."""
+        cmd = (
+            "bash -c '"
+            'mongod --version | tail -n +2 | sed "s/^Build Info: //"; '
+            'echo "===OS_RELEASE==="; '
+            "cat /etc/os-release"
+            "'"
+        )
+        out = (
+            docker.from_env()
+            .containers.run(image="replica_member/local", remove=True, command=cmd)
+            .decode("utf-8", errors="replace")
+        )
+        build_info_str, os_release_str = out.split("===OS_RELEASE===", 1)
+        build_info = json.loads(build_info_str.strip())
+
+        os_info = {}
+        for line in os_release_str.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                os_info[k.strip()] = v.strip().strip('"')
+
+        os_id = os_info.get("ID", "").lower()
+        ver_id = os_info.get("VERSION_ID", "")
+        ver_major = ver_id.split(".")[0] if ver_id else ""
+        codename = os_info.get("VERSION_CODENAME", "").lower()
+
+        if os_id in {"ol", "rhel", "rocky", "almalinux", "centos", "amzn"}:
+            os_tag = f"ol{ver_major}"
+        elif codename:
+            os_tag = codename
+        else:
+            os_tag = f"{os_id}{ver_major}"
+
+        full_ver = build_info["version"]
+        return {
+            "version": full_ver,
+            "base_version": full_ver.split("-", 1)[0],
+            "psmdb_version": build_info.get("psmdbVersion", ""),
+            "arch": build_info.get("environment", {}).get("distarch", "x86_64"),
+            "os_tag": os_tag,
+        }
+
+    @staticmethod
+    def _set_current_alt_mongod(extract_name):
+        current_link = os.path.join(Cluster.ALT_MONGODB_DIR, "current")
+        tmp_link = os.path.join(Cluster.ALT_MONGODB_DIR, f".current.{os.getpid()}.tmp")
+        if os.path.lexists(tmp_link):
+            os.unlink(tmp_link)
+        os.symlink(extract_name, tmp_link)
+        os.replace(tmp_link, current_link)
+
+    @staticmethod
+    def _download_and_extract_tarball(urls, tarball_name, extract_name):
+        """Download and extract a mongod tarball once into /opt/mongodb and point /opt/mongodb/current at it."""
+        cache_dir = os.path.join(Cluster.ALT_MONGODB_DIR, "cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        os.chmod(Cluster.ALT_MONGODB_DIR, 0o755)
+        os.chmod(cache_dir, 0o755)
+
+        tarball_path = os.path.join(cache_dir, tarball_name)
+        extract_dir = os.path.join(Cluster.ALT_MONGODB_DIR, extract_name)
+        mongod_bin = os.path.join(extract_dir, "bin", "mongod")
+
+        if not os.path.exists(tarball_path):
+            last_err = None
+            tmp_tarball = tarball_path + f".{os.getpid()}.tmp"
+            for url in urls:
+                Cluster.log(f"Downloading mongod tarball: {url}")
+                try:
+                    with requests.get(url, stream=True, timeout=120) as resp:
+                        if resp.status_code != 200:
+                            last_err = f"HTTP {resp.status_code} for {url}"
+                            continue
+                        with open(tmp_tarball, "wb") as fh:
+                            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                                if chunk:
+                                    fh.write(chunk)
+                    os.replace(tmp_tarball, tarball_path)
+                    last_err = None
+                    break
+                except (requests.RequestException, OSError) as exc:
+                    last_err = exc
+                    if os.path.exists(tmp_tarball):
+                        os.unlink(tmp_tarball)
+            if last_err is not None:
+                raise RuntimeError(f"Failed to download tarball {tarball_name}: {last_err}")
+        else:
+            Cluster.log(f"Using cached mongod tarball: {tarball_path}")
+
+        if not os.path.exists(mongod_bin):
+            tmp_extract = extract_dir + f".{os.getpid()}.tmp"
+            if os.path.exists(tmp_extract):
+                shutil.rmtree(tmp_extract)
+            os.makedirs(tmp_extract, exist_ok=True)
+            Cluster.log(f"Extracting {tarball_path} to {extract_dir}")
+            try:
+                with tarfile.open(tarball_path, "r:gz") as tar:
+                    tar.extractall(tmp_extract)
+                if os.path.exists(os.path.join(tmp_extract, "bin", "mongod")):
+                    src_dir = tmp_extract
+                else:
+                    subdirs = [
+                        os.path.join(tmp_extract, entry)
+                        for entry in os.listdir(tmp_extract)
+                        if os.path.isdir(os.path.join(tmp_extract, entry))
+                    ]
+                    matching = [d for d in subdirs if os.path.exists(os.path.join(d, "bin", "mongod"))]
+                    assert matching, f"bin/mongod not found after extracting {tarball_path}"
+                    src_dir = matching[0]
+
+                os.chmod(src_dir, 0o755)
+                bin_dir = os.path.join(src_dir, "bin")
+                os.chmod(bin_dir, 0o755)
+                for binary in os.listdir(bin_dir):
+                    bin_path = os.path.join(bin_dir, binary)
+                    if os.path.isfile(bin_path):
+                        os.chmod(bin_path, 0o755)
+
+                if os.path.exists(extract_dir):
+                    shutil.rmtree(extract_dir)
+                os.replace(src_dir, extract_dir)
+            finally:
+                if os.path.exists(tmp_extract):
+                    shutil.rmtree(tmp_extract)
+        else:
+            Cluster.log(f"Using cached extracted mongod directory: {extract_dir}")
+
+        Cluster._set_current_alt_mongod(extract_name)
+        return extract_dir
+
+    @staticmethod
+    def prepare_ce_mongod():
+        """Ensure matching MongoDB CE binary is downloaded/extracted in /opt/mongodb and active as current."""
+        info = Cluster.inspect_base_mongod()
+        ver = info["base_version"]
+        arch = info["arch"]
+        urls = [
+            f"https://fastdl.mongodb.org/linux/mongodb-linux-{arch}-rhel93-{ver}.tgz",
+            f"https://fastdl.mongodb.org/linux/mongodb-linux-{arch}-rhel90-{ver}.tgz",
+        ]
+        tarball_name = f"mongodb-linux-{arch}-{ver}.tgz"
+        extract_name = f"ce-{ver}-{arch}"
+        extract_dir = Cluster._download_and_extract_tarball(urls, tarball_name, extract_name)
+        return {
+            "version": ver,
+            "arch": arch,
+            "extract_dir": extract_dir,
+            "mongod_path": f"{Cluster.ALT_MONGODB_DIR}/current/bin/mongod",
+        }
+
+    @staticmethod
+    def prepare_next_major_psmdb():
+        """Ensure next major PSMDB binary tarball is downloaded/extracted in /opt/mongodb and active as current."""
+        info = Cluster.inspect_base_mongod()
+        cur_parsed = pkg_version.parse(info["base_version"])
+        if cur_parsed >= pkg_version.parse(Cluster.LATEST_PSMDB):
+            return None
+        next_major = cur_parsed.major + 1
+        next_major_minor = f"{next_major}.0"
+        product_id = f"percona-server-mongodb-{next_major_minor}"
+        arch = info["arch"]
+        os_tag = info["os_tag"]
+
+        def _release_sort_key(rel):
+            ver_str = rel.removeprefix("percona-server-mongodb-")
+            base, _, rev = ver_str.partition("-")
+            return (pkg_version.parse(base), int(rev) if rev.isdigit() else 0)
+
+        # Reuse cached tarball on the shared volume if already downloaded for this target major/arch/OS.
+        cache_dir = os.path.join(Cluster.ALT_MONGODB_DIR, "cache")
+        cached_pattern = os.path.join(
+            cache_dir, f"percona-server-mongodb-{next_major}.0.*-{arch}.{os_tag}-minimal.tar.gz"
+        )
+        cached_tarballs = glob.glob(cached_pattern)
+        if cached_tarballs:
+            cached_tarballs.sort(
+                key=lambda p: _release_sort_key(os.path.basename(p).removesuffix(f"-{arch}.{os_tag}-minimal.tar.gz"))
+            )
+            tarball_name = os.path.basename(cached_tarballs[-1])
+            extract_name = tarball_name.removesuffix(".tar.gz")
+            release = extract_name.removesuffix(f"-{arch}.{os_tag}-minimal")
+            extract_dir = Cluster._download_and_extract_tarball([], tarball_name, extract_name)
+            return {
+                "current_version": info["version"],
+                "current_fcv": f"{cur_parsed.major}.{cur_parsed.minor}",
+                "target_release": release,
+                "target_version": release.removeprefix("percona-server-mongodb-"),
+                "target_fcv": next_major_minor,
+                "extract_dir": extract_dir,
+                "mongod_path": f"{Cluster.ALT_MONGODB_DIR}/current/bin/mongod",
+            }
+
+        headers = {"content-type": "application/x-www-form-urlencoded; charset=UTF-8"}
+        ver_resp = requests.post(
+            Cluster.PERCONA_DOWNLOADS_API,
+            data={"action": "percona_downloads", "product_id": product_id},
+            headers=headers,
+            timeout=30,
+        )
+        if ver_resp.status_code != 200:
+            return None
+        ver_payload = ver_resp.json()
+        versions = (ver_payload.get("data") or {}).get("versions") or []
+        if not ver_payload.get("success") or not versions:
+            return None
+
+        latest_release = max(versions, key=_release_sort_key)
+
+        files_resp = requests.post(
+            Cluster.PERCONA_DOWNLOADS_API,
+            data={
+                "action": "percona_downloads",
+                "product_id": product_id,
+                "version": latest_release,
+                "software": "binary",
+            },
+            headers=headers,
+            timeout=30,
+        )
+        if files_resp.status_code != 200:
+            return None
+        files_payload = files_resp.json()
+        files = (files_payload.get("data") or {}).get("files") or []
+        expected_filename = f"{latest_release}-{arch}.{os_tag}-minimal.tar.gz"
+        matched = [f for f in files if f.get("filename") == expected_filename]
+        if not matched:
+            return None
+
+        extract_name = expected_filename.removesuffix(".tar.gz")
+        extract_dir = Cluster._download_and_extract_tarball([matched[0]["url"]], expected_filename, extract_name)
+        return {
+            "current_version": info["version"],
+            "current_fcv": f"{cur_parsed.major}.{cur_parsed.minor}",
+            "target_release": latest_release,
+            "target_version": latest_release.removeprefix("percona-server-mongodb-"),
+            "target_fcv": next_major_minor,
+            "extract_dir": extract_dir,
+            "mongod_path": f"{Cluster.ALT_MONGODB_DIR}/current/bin/mongod",
+        }
+
+    @staticmethod
+    def _set_mongod_autostart(n, default_autostart, alt_autostart):
+        n.check_output(
+            f"sed -i 's|^autostart=.*|autostart={str(default_autostart).lower()}|' /etc/supervisord.d/mongod.ini"
+        )
+        n.check_output(
+            f"sed -i 's|^autostart=.*|autostart={str(alt_autostart).lower()}|' /etc/supervisord.d/mongod-alt.ini"
+        )
+
+    @staticmethod
+    def _switch_mongod(host, stop_program, start_program, default_autostart, alt_autostart, restart_pbm=True):
+        n = testinfra.get_host("docker://" + host)
+        is_primary = n.check_output("mongo --quiet --eval 'db.hello().isWritablePrimary'").strip() == "true"
+        expected_role = "primary" if is_primary else "secondary"
+        Cluster.log(
+            f"Switching {host} ({expected_role}) from {stop_program} to {start_program} (restart_pbm={restart_pbm})"
+        )
+        n.check_output(f"supervisorctl stop {stop_program}")
+        Cluster._set_mongod_autostart(n, default_autostart=default_autostart, alt_autostart=alt_autostart)
+        n.check_output(f"supervisorctl start {start_program}")
+        if restart_pbm:
+            n.check_output("supervisorctl restart pbm-agent")
         time.sleep(5)
-        timeout = time.time() + 30
+        eval_expr = "db.hello().isWritablePrimary" if is_primary else "db.hello().secondary"
+        timeout = time.time() + 60
         while True:
-            newstate=n.check_output("mongo --quiet --eval 'db.hello().secondary'")
-            Cluster.log("Is mongodb on " + host + " secondary? - " + newstate)
-            if newstate == state:
+            res = n.run(f"mongo --quiet --eval '{eval_expr}'")
+            state = res.stdout.strip()
+            Cluster.log(f"Waiting for {host} to become {expected_role}: {eval_expr}={state!r}")
+            if res.rc == 0 and state == "true":
                 break
             if time.time() > timeout:
-                assert False
+                assert False, (
+                    f"Timeout waiting for {host} to return to {expected_role} state "
+                    f"(rc={res.rc}, stdout={state!r}, stderr={res.stderr!r})"
+                )
             time.sleep(1)
-        Cluster.log("Mongodb on " + host + " is in previous state, is secondary: " + newstate)
+        Cluster.log(f"Mongodb on {host} is back in {expected_role} state running {start_program}")
+
+    @staticmethod
+    def switch_to_alt_mongod(host, restart_pbm=True):
+        Cluster._switch_mongod(
+            host,
+            stop_program="mongod",
+            start_program="mongod-alt",
+            default_autostart=False,
+            alt_autostart=True,
+            restart_pbm=restart_pbm,
+        )
+
+    @staticmethod
+    def switch_to_default_mongod(host, restart_pbm=True):
+        Cluster._switch_mongod(
+            host,
+            stop_program="mongod-alt",
+            start_program="mongod",
+            default_autostart=True,
+            alt_autostart=False,
+            restart_pbm=restart_pbm,
+        )
+
+    def upgrade_fcv(self, target_fcv):
+        Cluster.log(f"Upgrading featureCompatibilityVersion to {target_fcv}")
+        client = pymongo.MongoClient(self.connection)
+        try:
+            result = client.admin.command({"setFeatureCompatibilityVersion": target_fcv, "confirm": True})
+            Cluster.log(f"setFeatureCompatibilityVersion result: {result}")
+            current = client.admin.command({"getParameter": 1, "featureCompatibilityVersion": 1})
+            actual_fcv = current["featureCompatibilityVersion"]["version"]
+            assert actual_fcv == target_fcv, f"Expected FCV {target_fcv}, got {actual_fcv}"
+            return actual_fcv
+        finally:
+            client.close()
 
     def network_interruption(self, delay=120, stop_event=None, loss_percent=100):
         client = docker.from_env()

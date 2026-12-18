@@ -26,12 +26,8 @@ FROM $PSMDB
 USER root
 RUN microdnf install -y yum || true
 RUN yum install https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm -y && yum install -y cyrus-sasl-gssapi supervisor jq libfaketime strace && \
-    mkdir -p /pbm-old && mkdir -p /pbm-new && mkdir /etc/pykmip && mkdir /etc/vault && mkdir /etc/x509 && \
-    VERSION=$(mongod --version | tail -n +2 | sed 's|Build Info: ||' | jq -r .version | sed -E 's|-.+||') && \
-    ARCH=$(mongod --version | tail -n +2 | sed 's/Build Info: //' | jq -r .environment.distarch)  && \
-    if [ $ARCH == x86_64 ]; then curl -Lf -o mongo-ce.tgz https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-rhel93-$VERSION.tgz || curl -Lf -o mongo-ce.tgz https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-rhel90-$VERSION.tgz ||true; fi && \
-    if [ $ARCH == aarch64 ]; then curl -Lf -o mongo-ce.tgz https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-rhel93-$VERSION.tgz || curl -Lf -o mongo-ce.tgz https://fastdl.mongodb.org/linux/mongodb-linux-aarch64-rhel90-$VERSION.tgz || true ; fi && \
-    mkdir -p /opt/mongodb && tar -C /opt/mongodb --transform='s,^/*[^/]*,,S' -xzvf mongo-ce.tgz || true && rm -rf mongo-ce.tgz || true && \
+    mkdir -p /pbm-old && mkdir -p /pbm-new && mkdir -p /opt/mongodb && mkdir /etc/pykmip && mkdir /etc/vault && mkdir /etc/x509 && \
+    ARCH=$(mongod --version | tail -n +2 | sed 's/Build Info: //' | jq -r .environment.distarch) && \
     curl -Lf -o /tmp/iproute-tc.rpm https://rpmfind.net/linux/centos-stream/9-stream/BaseOS/$ARCH/os/Packages/iproute-tc-6.14.0-2.el9.$ARCH.rpm || true && \
     curl -Lf -o /tmp/iproute.rpm https://rpmfind.net/linux/centos-stream/9-stream/BaseOS/$ARCH/os/Packages/iproute-6.14.0-2.el9.$ARCH.rpm || true && \
     yum install -y /tmp/iproute-tc.rpm /tmp/iproute.rpm || true && rm -f /tmp/iproute-tc.rpm /tmp/iproute.rpm || true

@@ -1,7 +1,7 @@
-import pytest
-import pymongo
 import os
 
+import pymongo
+import pytest
 from cluster import Cluster
 
 documents=[{"a": 1}, {"b": 2}, {"c": 3}, {"d": 4}]
@@ -26,6 +26,7 @@ def cluster(config):
 @pytest.fixture(scope="function")
 def start_cluster(cluster,request):
     try:
+        Cluster.prepare_ce_mongod()
         cluster.destroy()
         os.chmod("/backups",0o777)
         os.system("rm -rf /backups/*")
