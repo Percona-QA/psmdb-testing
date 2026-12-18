@@ -224,7 +224,7 @@ def test_general_PBM_T304(start_cluster, cluster, provider, backup_type, loss_pe
     client = pymongo.MongoClient(cluster.connection)
     mongod_version = client.server_info()["version"]
     major_ver = "".join(mongod_version.split(".")[:2])
-    unique_prefix = f"no-encryption/{major_ver}-{backup_type}"
+    unique_prefix = f"no-encryption/{major_ver}-{backup_type}-t304"
     if provider == "aws":
         result = cluster.exec_pbm_cli(f'config --set storage.s3.prefix={unique_prefix} --out json -w')
     elif provider == "gcs_native":
