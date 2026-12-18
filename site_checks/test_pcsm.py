@@ -3,9 +3,12 @@ import re
 
 import pytest
 import requests
+from packaging import version
 
 PCSM_VER = os.environ.get("PCSM_VERSION")
 SOFTWARE_FILES = ['bookworm','trixie','binary','redhat/9','redhat/8','redhat/10','jammy','noble','redhat/2023', 'source']
+if version.parse(PCSM_VER) >= version.parse("1.2.0"):
+    SOFTWARE_FILES.append('resolute')
 
 PRODUCT_ID = 'percona-clustersync-mongodb'
 DOWNLOADS_API_URL = "https://www.percona.com/wp-admin/admin-ajax.php"
