@@ -200,8 +200,6 @@ def test_oci_bad_endpoint_PBM_T387(start_cluster, cluster):
     """
     cluster.setup_pbm(file="/etc/oci.conf")
     bad_host = "objectstorage.pbm-test.invalid"
-    # -w waits for the storage resync this triggers; it is expected to fail on the bad host,
-    # so rc is not checked here. Without the wait, the backup below hits "another operation in progress".
     result = cluster.exec_pbm_cli(f"config --set storage.oci.endpointUrl=https://{bad_host} -w")
     Cluster.log(f"Config set with bad endpoint: rc={result.rc}\n{result.stdout + result.stderr}")
     result = cluster.exec_pbm_cli("backup --type=logical --wait")
