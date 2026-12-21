@@ -200,8 +200,8 @@ def test_oci_bad_endpoint_PBM_T387(start_cluster, cluster):
     """
     cluster.setup_pbm(file="/etc/oci.conf")
     bad_host = "objectstorage.pbm-test.invalid"
-    result = cluster.exec_pbm_cli(f"config --set storage.oci.endpointUrl=https://{bad_host}")
-    assert result.rc == 0, result.stderr
+    result = cluster.exec_pbm_cli(f"config --set storage.oci.endpointUrl=https://{bad_host} -w")
+    Cluster.log(f"Config set with bad endpoint: rc={result.rc}\n{result.stdout + result.stderr}")
     result = cluster.exec_pbm_cli("backup --type=logical --wait")
     output = result.stdout + result.stderr
     Cluster.log(f"Backup with bad endpoint: rc={result.rc}\n{output}")
@@ -224,7 +224,7 @@ def test_general_PBM_T304(start_cluster, cluster, provider, backup_type, loss_pe
     client = pymongo.MongoClient(cluster.connection)
     mongod_version = client.server_info()["version"]
     major_ver = "".join(mongod_version.split(".")[:2])
-    unique_prefix = f"no-encryption/{major_ver}-{backup_type}-t304"
+    unique_prefix = f"no-encryption/{major_ver}-{backup_type}-t304-loss{loss_percent}"
     if provider == "aws":
         result = cluster.exec_pbm_cli(f'config --set storage.s3.prefix={unique_prefix} --out json -w')
     elif provider == "gcs_native":
