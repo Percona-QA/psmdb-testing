@@ -1073,7 +1073,7 @@ class Cluster:
         result = n.check_output("pbm backup-finish " + name)
         Cluster.log("External backup finished: " + result)
 
-    def external_restore_start(self, exit=False, confirm=True):
+    def external_restore_start(self, exit=False, confirm=True, native_pitr=None):
         timeout = time.time() + 60
         while True:
             if not self.get_status()['running']:
@@ -1094,10 +1094,12 @@ class Cluster:
         self.stop_arbiters()
         n = testinfra.get_host("docker://" + self.pbm_cli)
         confirm_flag = "-y " if confirm else ""
+        cmd = "pbm restore " + confirm_flag + "--external"
         if exit:
-            result = n.check_output("pbm restore " + confirm_flag + "--external --exit")
-        else:
-            result = n.check_output("pbm restore " + confirm_flag + "--external")
+            cmd += " --exit"
+        if native_pitr:
+            cmd += " --native-pitr=" + native_pitr
+        result = n.check_output(cmd)
         Cluster.log(result)
         restore=result.split()[2]
         Cluster.log("Restore name: " + restore)
