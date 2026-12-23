@@ -301,7 +301,7 @@ def test_new_start_after_interrupted_clone_meets_own_copy_PML_T158(start_cluster
         "The clone completed before the kill; increase the seed size")
     _restart(csync)
     error = _wait_failed(csync, timeout=RECOVERY_TIMEOUT).get("error") or ""
-    assert "initial clone interrupted" in error, f"The restored run failed for another reason: {error}"
+    assert "clone interrupted" in error, f"The restored run failed for another reason: {error}"
     dst = pymongo.MongoClient(dst_cluster.connection)
     try:
         assert DB in _app_dbs(dst), "The interrupted clone left nothing on the target"

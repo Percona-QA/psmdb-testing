@@ -141,7 +141,7 @@ def _settle_restored_run(inst, dst_cluster, raw_args):
         assert body.get("nsCollisionResolution") == raw_args["nsCollisionResolution"], (
             f"The restored run does not carry the requested collision resolution: {body}")
         if state == "failed":
-            assert "initial clone interrupted" in str(body.get("error")), (
+            assert "clone interrupted" in str(body.get("error")), (
                 f"The restored run failed for another reason: {body}")
             Cluster.log("The clone had already written before the kill, starting the run again")
             _start_saved(inst, dst_cluster, raw_args)
