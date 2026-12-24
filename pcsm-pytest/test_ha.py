@@ -36,6 +36,11 @@ def _state_coll(dst_cluster, name):
     """One of PCSM's own collections on the target."""
     return pymongo.MongoClient(dst_cluster.connection)["percona_clustersync_mongodb"][name]
 
+def _instances_coll(dst_cluster):
+    """The liveness collection. PCSM 1.1.x and older write it as "members"."""
+    db = pymongo.MongoClient(dst_cluster.connection)["percona_clustersync_mongodb"]
+    return db["instances" if "instances" in db.list_collection_names() else "members"]
+
 def _lease_doc(dst_cluster):
     return _state_coll(dst_cluster, "lease").find_one({"_id": "lease"})
 
@@ -264,15 +269,15 @@ def test_ha_single_active_invariant_PML_T127(start_ha_cluster, src_cluster, dst_
         rto = time.time() - killed_at
         Cluster.log(f"Promoted ACTIVE '{promoted.name}' is running after {rto:.1f}s")
         assert rto < 60, f"failover took {rto:.1f}s, over the 60s budget"
-        # A killed instance never deletes its own member doc, so the roster
+        # A killed instance never deletes its own liveness doc, so the roster
         # has to drop it by heartbeat age. Check the roster, not the collection.
         deadline = time.time() + 30
         while len(_roster(promoted)) != 4:
             assert time.time() < deadline, (
                 f"the dead instance stayed in the roster: {_roster(promoted)}")
             time.sleep(1)
-        assert _state_coll(dst_cluster, "members").count_documents({}) == 5, (
-            "a crashed instance is expected to leave its member doc behind")
+        assert _instances_coll(dst_cluster).count_documents({}) == 5, (
+            "a crashed instance is expected to leave its liveness doc behind")
         # It comes back as a plain STANDBY and must not disturb the run.
         assert killed.start_container(), f"'{killed.name}' did not come back up"
         assert killed.wait_for_role("STANDBY", timeout=60), "a returning instance must rejoin as STANDBY"

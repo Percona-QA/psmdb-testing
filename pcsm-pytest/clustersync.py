@@ -194,7 +194,9 @@ class Clustersync:
                 start_time = time.time()
                 for line in log_stream:
                     log_line = line.decode('utf-8').strip()
-                    if "Successfully recovered" in log_line or "Recovery Data not found" in log_line:
+                    # PCSM 1.1.x and older log "Recovery Data not found" instead of "No checkpoint to restore".
+                    if any(m in log_line for m in ("Successfully recovered", "No checkpoint to restore",
+                                                   "Recovery Data not found")):
                         Cluster.log("Csync restarted successfully")
                         return True
                     if time.time() - start_time > timeout:
